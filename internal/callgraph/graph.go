@@ -30,6 +30,13 @@ type edge struct {
 	to   *node
 }
 
+// excursion is one outside path between two inside nodes.
+type excursion struct {
+	from *node
+	via  *node
+	to   *node
+}
+
 // builder interns nodes by name and records the edges between them.
 type builder struct {
 	nodes map[string]*node
@@ -44,6 +51,29 @@ func newBuilder() *builder {
 	}
 }
 
+// compact replaces each outside excursion with a single fact that names the
+// outside node the path went through, and keeps the direct calls that
+// remain: inside-to-inside calls and crossing calls that never return.
+func (b *builder) compact(inside func(string) bool) []Edge {
+	exc := b.excursions(inside)
+	covered := make(map[edge]bool, len(exc))
+	out := make(map[Edge]bool, len(exc)+len(b.edges))
+	for _, x := range exc {
+		covered[edge{from: x.from, to: x.via}] = true
+		out[Edge{Caller: x.from.name, Via: x.via.name, Callee: x.to.name}] = true
+	}
+	for e := range b.edges {
+		if !inside(e.from.pkg) {
+			continue
+		}
+		if covered[e] {
+			continue
+		}
+		out[Edge{Caller: e.from.name, Callee: e.to.name}] = true
+	}
+	return sortEdges(out)
+}
+
 // conditional links the synthetic nodes for the conditional bodies around
 // pos after prev, returning the innermost node.
 func (b *builder) conditional(prog *ssa.Program, files map[string]*ast.File, pos token.Pos, pkg string, prev *node) *node {
@@ -53,6 +83,34 @@ func (b *builder) conditional(prog *ssa.Program, files map[string]*ast.File, pos
 		prev = next
 	}
 	return prev
+}
+
+// excursions returns the outside paths that leave an inside node and reach
+// an inside node again, bounded by returnHops.
+func (b *builder) excursions(inside func(string) bool) []excursion {
+	forward := b.forward()
+	var out []excursion
+	for e := range b.edges {
+		if !inside(e.from.pkg) {
+			continue
+		}
+		if inside(e.to.pkg) {
+			continue
+		}
+		for _, target := range reachedInside(forward, e.to, inside, returnHops) {
+			out = append(out, excursion{from: e.from, via: e.to, to: target})
+		}
+	}
+	return out
+}
+
+// forward returns the outgoing edges of each node.
+func (b *builder) forward() map[*node][]*node {
+	forward := make(map[*node][]*node, len(b.nodes))
+	for e := range b.edges {
+		forward[e.from] = append(forward[e.from], e.to)
+	}
+	return forward
 }
 
 // keep removes nodes outside the kept set and the edges that touch them.
@@ -91,24 +149,13 @@ func (b *builder) node(name, pkg string, synthetic bool) *node {
 	return n
 }
 
-// pairs returns the recorded edges as caller/callee name pairs, sorted and
-// deduped by name.
+// pairs returns the recorded edges as caller/callee name pairs.
 func (b *builder) pairs() []Edge {
 	pairs := make(map[Edge]bool, len(b.edges))
 	for e := range b.edges {
 		pairs[Edge{Caller: e.from.name, Callee: e.to.name}] = true
 	}
-	out := make([]Edge, 0, len(pairs))
-	for e := range pairs {
-		out = append(out, e)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Caller != out[j].Caller {
-			return out[i].Caller < out[j].Caller
-		}
-		return out[i].Callee < out[j].Callee
-	})
-	return out
+	return sortEdges(pairs)
 }
 
 // reverse returns the incoming edges of each node.
@@ -137,6 +184,11 @@ func (b *builder) trim(inside func(string) bool) {
 	b.keep(kept, leaves)
 }
 
+// atHopLimit reports whether another step would exceed the hop budget.
+func atHopLimit(depth, hops int) bool {
+	return depth+1 >= hops
+}
+
 // crossingLeaves returns the outside nodes that an inside node calls
 // directly and that no kept path returns from. They stay visible as leaves,
 // so a boundary-crossing call is not lost when nothing comes back.
@@ -159,11 +211,6 @@ func isCrossingLeaf(kept map[*node]bool, inside func(string) bool, e edge) bool 
 	return isUnkept(kept, e.to)
 }
 
-// isUnkept reports whether n is outside the kept set.
-func isUnkept(kept map[*node]bool, n *node) bool {
-	return !kept[n]
-}
-
 // isDropped reports whether e has an unkept end or leaves a leaf node.
 func isDropped(kept, leaves map[*node]bool, e edge) bool {
 	return leaves[e.from] || isEndpointDropped(kept, e)
@@ -172,6 +219,11 @@ func isDropped(kept, leaves map[*node]bool, e edge) bool {
 // isEndpointDropped reports whether either end of e is unkept.
 func isEndpointDropped(kept map[*node]bool, e edge) bool {
 	return isUnkept(kept, e.from) || isUnkept(kept, e.to)
+}
+
+// isUnkept reports whether n is outside the kept set.
+func isUnkept(kept map[*node]bool, n *node) bool {
+	return !kept[n]
 }
 
 // markReturning marks outside nodes that reach a kept node within hops
@@ -200,4 +252,51 @@ func markReturning(reverse map[*node][]*node, kept map[*node]bool, hops int) {
 			queue = append(queue, entry{n: caller, depth: cur.depth + 1})
 		}
 	}
+}
+
+// reachedInside returns the inside nodes reachable from start through
+// outside nodes only, within hops calls.
+func reachedInside(forward map[*node][]*node, start *node, inside func(string) bool, hops int) []*node {
+	type entry struct {
+		n     *node
+		depth int
+	}
+	var found []*node
+	seen := map[*node]bool{start: true}
+	queue := []entry{{n: start}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, next := range forward[cur.n] {
+			if inside(next.pkg) {
+				found = append(found, next)
+				continue
+			}
+			if seen[next] || atHopLimit(cur.depth, hops) {
+				continue
+			}
+			seen[next] = true
+			queue = append(queue, entry{n: next, depth: cur.depth + 1})
+		}
+	}
+	return found
+}
+
+// sortEdges returns the edges in a stable order: caller, then via, then
+// callee.
+func sortEdges(set map[Edge]bool) []Edge {
+	out := make([]Edge, 0, len(set))
+	for e := range set {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Caller != out[j].Caller {
+			return out[i].Caller < out[j].Caller
+		}
+		if out[i].Via != out[j].Via {
+			return out[i].Via < out[j].Via
+		}
+		return out[i].Callee < out[j].Callee
+	})
+	return out
 }

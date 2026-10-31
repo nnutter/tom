@@ -39,6 +39,35 @@ func TestIsStdlibPath(t *testing.T) {
 	}
 }
 
+func TestCompactCollapsesOutsidePath(t *testing.T) {
+	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Sorted"
+	facts, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule})
+	require.NoError(t, err)
+	require.Len(t, facts, 1)
+	assert.Equal(t, entry, facts[0].Caller)
+	assert.Equal(t, "sort.Slice", facts[0].Via)
+	assert.Equal(t, entry+"$1", facts[0].Callee)
+}
+
+func TestNoCompactKeepsThePath(t *testing.T) {
+	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Sorted"
+	facts, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, NoCompact: true})
+	require.NoError(t, err)
+	require.Greater(t, len(facts), 1)
+	for _, f := range facts {
+		assert.Empty(t, f.Via, "no fact should be compacted")
+	}
+	assert.True(t, hasEdgeInto(facts, entry+"$1"))
+}
+
+func TestCompactionIsDefault(t *testing.T) {
+	dflt, err := Roots(context.Background(), Options{Entry: testEntry})
+	require.NoError(t, err)
+	explicit, err := Roots(context.Background(), Options{Entry: testEntry, NoCompact: false})
+	require.NoError(t, err)
+	assert.Equal(t, explicit, dflt)
+}
+
 func TestDeepRevealsCallbackBehindFramework(t *testing.T) {
 	// Sorted hands a closure to sort.Slice. A static graph cannot see it;
 	// deep traversal follows the dynamic call and keeps the corridor.
@@ -83,6 +112,28 @@ func TestDeepKeepsEverythingShallowKeeps(t *testing.T) {
 			assert.True(t, kept[e], "boundary %s dropped %v", b, e)
 		}
 	}
+}
+
+// reachedFromOutside reports whether code outside the module calls name.
+func reachedFromOutside(edges []Edge, name string) bool {
+	for _, e := range edges {
+		if !strings.HasSuffix(e.Callee, name) {
+			continue
+		}
+		if !strings.HasPrefix(leavePoint(e), "github.com/nnutter/tom") {
+			return true
+		}
+	}
+	return false
+}
+
+// leavePoint returns the node where a fact left the module: the via node for
+// a compacted path, or the caller for a direct call.
+func leavePoint(e Edge) string {
+	if e.Via != "" {
+		return e.Via
+	}
+	return e.Caller
 }
 
 // hasEdgeInto reports whether any edge in edges targets name.
@@ -286,4 +337,27 @@ func TestFormatEdges(t *testing.T) {
 		{Caller: "if@main.go:1", Callee: "fmt.Println"},
 	}))
 	assert.Equal(t, "calls(\"a.Main\", \"if@main.go:1\").\ncalls(\"if@main.go:1\", \"fmt.Println\").\n", buf.String())
+
+	var through bytes.Buffer
+	require.NoError(t, FormatEdges(&through, []Edge{
+		{Caller: "a.Main", Via: "sort.Slice", Callee: "a.less"},
+	}))
+	assert.Equal(t, "through(\"a.Main\", \"sort.Slice\", \"a.less\").\n", through.String())
+}
+
+func TestCorridorReachesHandlerBehindFramework(t *testing.T) {
+	// fang.Execute dispatches through cobra to a command's RunE closure,
+	// which lives in this package. The corridor is five frames deep, so a
+	// shorter bound silently turns the framework into a leaf.
+	facts, err := Roots(context.Background(), Options{
+		Entry:    "github.com/nnutter/tom/cmd.Execute",
+		Boundary: BoundaryModule,
+	})
+	require.NoError(t, err)
+	// Outside code must reach each handler, which is the corridor the
+	// bound protects.
+	for _, want := range []string{"NewMapCmd$1", "NewCallsCmd$1", "NewWebCmd$1"} {
+		assert.True(t, reachedFromOutside(facts, want),
+			"the framework must reach the %s handler", want)
+	}
 }

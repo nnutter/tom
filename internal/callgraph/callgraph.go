@@ -28,11 +28,13 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
-// Edge is one directed call from Caller to Callee. Callee may name a
-// synthetic conditional node such as "if@main.go:12".
+// Edge is one fact about the graph. A direct call leaves Via empty. A
+// compacted path through outside code sets Via to the node where the path
+// left the boundary, so the fact keeps the framework it passed through.
 type Edge struct {
 	Caller string
 	Callee string
+	Via    string
 }
 
 // Options controls what Roots includes in the graph.
@@ -53,6 +55,9 @@ type Options struct {
 	// Deep is the default because callbacks handed to outside frameworks
 	// otherwise hide code that is inside the boundary.
 	NoDeep bool
+	// NoCompact keeps every outside path as ordinary calls instead of
+	// collapsing each one to a single through fact.
+	NoCompact bool
 }
 
 // Boundary names how far the graph descends from its entry point. Calls
@@ -120,13 +125,20 @@ func Roots(ctx context.Context, opts Options) ([]Edge, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reachable(loaded, newScope(opts.Boundary, pkgPath, loaded.modPath), !opts.NoDeep)
+	return reachable(loaded, newScope(opts.Boundary, pkgPath, loaded.modPath), opts)
 }
 
-// FormatEdges writes edges as one calls fact per line.
+// FormatEdges writes each edge as one fact per line: calls for a direct
+// call, through for a path compacted across outside code.
 func FormatEdges(w io.Writer, edges []Edge) error {
 	for _, e := range edges {
-		if _, err := fmt.Fprintf(w, "calls(%q, %q).\n", e.Caller, e.Callee); err != nil {
+		var err error
+		if e.Via == "" {
+			_, err = fmt.Fprintf(w, "calls(%q, %q).\n", e.Caller, e.Callee)
+		} else {
+			_, err = fmt.Fprintf(w, "through(%q, %q, %q).\n", e.Caller, e.Via, e.Callee)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -478,7 +490,7 @@ func packagePath(fn *ssa.Function) string {
 // reachable walks the static call graph from the entry point and returns
 // every edge inside the scope, routing calls inside conditional bodies
 // through synthetic nodes.
-func reachable(l *loaded, within scope, deep bool) ([]Edge, error) {
+func reachable(l *loaded, within scope, opts Options) ([]Edge, error) {
 	// Rapid type analysis starts from the entry point, so it covers only
 	// what that entry can reach, and it follows dynamic calls through
 	// function values and interfaces. A static graph cannot see a
@@ -503,7 +515,7 @@ func reachable(l *loaded, within scope, deep bool) ([]Edge, error) {
 			return
 		}
 		seen[n] = true
-		if isShallowOutside(deep, within, n.Func) {
+		if isShallowOutside(!opts.NoDeep, within, n.Func) {
 			return
 		}
 		for _, e := range n.Out {
@@ -518,10 +530,14 @@ func reachable(l *loaded, within scope, deep bool) ([]Edge, error) {
 		}
 	}
 	visit(root)
-	if deep {
-		b.trim(within.containsPath)
+	if opts.NoDeep {
+		return b.pairs(), nil
 	}
-	return b.pairs(), nil
+	b.trim(within.containsPath)
+	if opts.NoCompact {
+		return b.pairs(), nil
+	}
+	return b.compact(within.containsPath), nil
 }
 
 // isShallowOutside reports whether the walk stops at fn: shallow mode stops
