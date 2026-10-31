@@ -36,7 +36,7 @@ const pageTemplates = `
   <h1>tom calls</h1>
   <p class="meta">Render the call graph reachable from an entry point.</p>
 </header>
-<section data-signals="{entry: '', boundary: 'module'}">
+<section data-signals="{entry: '', boundary: 'module', deep: true, compact: true}">
   <form data-on:submit="@post('/graph')">
     <label>Entry
       <input type="text" data-bind="entry" placeholder="cmd.NewMapCmd">
@@ -49,6 +49,10 @@ const pageTemplates = `
         <option value="all">all — descend through every reachable call</option>
       </select>
     </label>
+    <fieldset>
+      <label><input type="checkbox" data-bind="deep" role="switch"> Deep: follow callbacks behind frameworks</label>
+      <label><input type="checkbox" data-bind="compact" role="switch"> Compact: one fact per outside path</label>
+    </fieldset>
     <button type="submit">Render</button>
   </form>
 </section>

@@ -51,7 +51,7 @@ A blank line precedes each commented declaration.
 
 ## Calls
 
-`tom calls` renders the static call graph reachable from an entry point as one `calls` fact per edge, for LLM consumption:
+`tom calls` renders the call graph reachable from an entry point as facts, for LLM consumption:
 
 ```sh
 tom calls cmd.NewMapCmd
@@ -85,13 +85,33 @@ Calls that cross the boundary still appear as edges; their callees are leaves, s
 | `stdlib` | calls entering the standard library |
 | `all` | nothing: every reachable call |
 
-For `tom calls cmd.NewMapCmd` in this repository, `package` yields 12 edges, `module` 329, `stdlib` 415, and `all` 11815.
+For `tom calls cmd.NewMapCmd` in this repository, `package` yields 12 facts, `module` 360, `stdlib` 453, and `all` 16604.
 The `stdlib` boundary maps the module and its dependencies while keeping the standard library as leaves, which tells local code from dependency internals from runtime support.
+
+### Deep and compact
+
+Both are on by default; each can be turned off.
+
+A boundary that stops at the crossing call hides code behind callback-style frameworks: `sort.Slice` receives a closure that lives in the calling package, and a stopped graph never reaches it.
+Deep traversal therefore maps the whole reachable graph and keeps only what matters: nodes inside the boundary, the crossing call as a leaf, and outside corridors that return into the boundary within a few calls.
+`--no-deep` stops at the boundary instead.
+
+Compaction replaces each returning outside corridor with one fact that names the boundary nodes and the node where the path left the boundary:
+
+```text
+through("example.com/mod/pkg.A", "sort.Slice", "example.com/mod/pkg.less").
+```
+
+Direct calls remain `calls` facts, including a crossing call that never returns.
+`--no-compact` keeps the corridors as ordinary `calls` facts.
+
+The graph follows dynamic dispatch, so interface calls and function values are included.
 
 ## Web
 
 `tom web` serves a call graph browser UI (default `:8080`).
-Enter an entry point and pick a boundary to browse its facts and a layered SVG graph: the entry is blue, conditional nodes are yellow, and every label carries its full name as a tooltip.
+Enter an entry point, pick a boundary, and choose deep and compact; the page shows the facts and a layered SVG graph.
+The entry is blue, conditional nodes are yellow, compacted paths are dashed, and every label carries its full name as a tooltip.
 The SVG draws the first 300 nodes; facts always list the full graph.
 
 The UI follows the ni stack: server-rendered pages with Pico CSS and

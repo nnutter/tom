@@ -61,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 type graphSignals struct {
 	Entry    string `json:"entry"`
 	Boundary string `json:"boundary"`
+	Deep     *bool  `json:"deep"`
+	Compact  *bool  `json:"compact"`
 }
 
 // graph computes the call graph for the posted entry and patches #result.
@@ -85,7 +87,12 @@ func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
 		patchError(w, r, err.Error())
 		return
 	}
-	edges, err := callgraph.Roots(r.Context(), callgraph.Options{Entry: entry, Boundary: boundary})
+	edges, err := callgraph.Roots(r.Context(), callgraph.Options{
+		Entry:     entry,
+		Boundary:  boundary,
+		NoDeep:    !boolOr(signals.Deep, true),
+		NoCompact: !boolOr(signals.Compact, true),
+	})
 	if err != nil {
 		patchError(w, r, err.Error())
 		return
@@ -133,6 +140,16 @@ func patchError(w http.ResponseWriter, r *http.Request, msg string) {
 	template.HTMLEscape(&out, []byte(msg))
 	out.WriteString("</p></div>")
 	_ = sse.PatchElements(out.String(), ds.WithSelectorID("result"))
+}
+
+// boolOr returns the value of p, or def when the signal is absent. An
+// absent signal means a client that predates the toggle, so it keeps the
+// default behavior.
+func boolOr(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
 }
 
 // boundaryOr parses a boundary signal, defaulting an empty signal to the

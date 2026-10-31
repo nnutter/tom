@@ -256,9 +256,20 @@ func writeSVGEdges(out *strings.Builder, edges []callgraph.Edge, kept map[string
 		}
 		from := positions[e.Caller]
 		to := positions[e.Callee]
-		out.WriteString(fmt.Sprintf(`<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#94a3b8" marker-end="url(#arrow)"/>`,
-			from[0]+nodeWidth(e.Caller), from[1]+svgNodeH/2, to[0], to[1]+svgNodeH/2))
+		out.WriteString(svgEdge(e, from, to))
 	}
+}
+
+// svgEdge draws one edge. A compacted path is dashed and names the node it
+// passed through.
+func svgEdge(e callgraph.Edge, from, to [2]int) string {
+	line := fmt.Sprintf(`<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#94a3b8" marker-end="url(#arrow)"`,
+		from[0]+nodeWidth(e.Caller), from[1]+svgNodeH/2, to[0], to[1]+svgNodeH/2)
+	if e.Via == "" {
+		return line + "/>"
+	}
+	line += ` stroke-dasharray="4 3"/>`
+	return fmt.Sprintf("<g><title>via %s</title>%s</g>", template.HTMLEscapeString(e.Via), line)
 }
 
 // isDropped reports whether either end of e is not drawn.

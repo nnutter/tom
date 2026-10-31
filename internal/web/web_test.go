@@ -132,3 +132,26 @@ func TestSVGTruncates(t *testing.T) {
 	out := svgGraph("a.Main", edges, 2)
 	assert.NotContains(t, out, "fmt.Println")
 }
+
+func TestGraphShowsThroughByDefault(t *testing.T) {
+	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted"}`, "http://example.com", "example.com")
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+	body := w.Body.String()
+	assert.Contains(t, body, "through(&#34;", "compacted facts render by default")
+	assert.Contains(t, body, "via sort.Slice")
+}
+
+func TestGraphNoCompactToggle(t *testing.T) {
+	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted", "compact": false}`, "http://example.com", "example.com")
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+	body := w.Body.String()
+	assert.NotContains(t, body, "through(&#34;")
+	assert.Contains(t, body, "Sorted$1")
+}
+
+func TestGraphNoDeepToggle(t *testing.T) {
+	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted", "deep": false}`, "http://example.com", "example.com")
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+	body := w.Body.String()
+	assert.NotContains(t, body, "Sorted$1", "shallow stops at the boundary")
+}
