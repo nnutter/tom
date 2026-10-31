@@ -4,6 +4,7 @@ package calltest
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/spf13/pflag"
 )
@@ -60,4 +61,12 @@ func Dep() *pflag.FlagSet {
 	fs.BoolP("verbose", "v", false, "enable verbose output")
 	fs.PrintDefaults()
 	return fs
+}
+
+// Sorted hands a callback to an outside framework, the shape deep mode is
+// meant to reveal: the framework invokes code that lives here.
+func Sorted(xs []int) {
+	sort.Slice(xs, func(i, j int) bool {
+		return xs[i] < xs[j]
+	})
 }

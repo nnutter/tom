@@ -39,6 +39,62 @@ func TestIsStdlibPath(t *testing.T) {
 	}
 }
 
+func TestDeepRevealsCallbackBehindFramework(t *testing.T) {
+	// Sorted hands a closure to sort.Slice. A static graph cannot see it;
+	// deep traversal follows the dynamic call and keeps the corridor.
+	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Sorted"
+	deep, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule})
+	require.NoError(t, err)
+	shallow, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, NoDeep: true})
+	require.NoError(t, err)
+
+	callback := entry + "$1"
+	assert.True(t, hasEdgeInto(deep, callback), "deep must reach the callback")
+	assert.False(t, hasEdgeInto(shallow, callback), "shallow stops at the boundary")
+}
+
+func TestDeepIsDefault(t *testing.T) {
+	dflt, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryModule})
+	require.NoError(t, err)
+	deep, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryModule, NoDeep: false})
+	require.NoError(t, err)
+	assert.Equal(t, deep, dflt)
+}
+
+func TestDeepIsNoOpWhenNothingIsOutside(t *testing.T) {
+	deep, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryAll})
+	require.NoError(t, err)
+	shallow, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryAll, NoDeep: true})
+	require.NoError(t, err)
+	assert.Equal(t, shallow, deep)
+}
+
+func TestDeepKeepsEverythingShallowKeeps(t *testing.T) {
+	for _, b := range []Boundary{BoundaryPackage, BoundaryModule, BoundaryStdlib} {
+		deep, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: b})
+		require.NoError(t, err)
+		shallow, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: b, NoDeep: true})
+		require.NoError(t, err)
+		kept := make(map[Edge]bool, len(deep))
+		for _, e := range deep {
+			kept[e] = true
+		}
+		for _, e := range shallow {
+			assert.True(t, kept[e], "boundary %s dropped %v", b, e)
+		}
+	}
+}
+
+// hasEdgeInto reports whether any edge in edges targets name.
+func hasEdgeInto(edges []Edge, name string) bool {
+	for _, e := range edges {
+		if e.Callee == name {
+			return true
+		}
+	}
+	return false
+}
+
 const testEntry = "github.com/nnutter/tom/internal/callgraph/testdata.Root"
 
 func callees(edges []Edge, caller string) []string {

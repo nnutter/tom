@@ -48,6 +48,11 @@ type Options struct {
 	// Boundary stops descent at calls leaving the entry point's package
 	// or module. The empty value selects BoundaryModule.
 	Boundary Boundary
+	// NoDeep stops descent at the boundary instead of mapping the whole
+	// graph and trimming outside branches that never return into it.
+	// Deep is the default because callbacks handed to outside frameworks
+	// otherwise hide code that is inside the boundary.
+	NoDeep bool
 }
 
 // Boundary names how far the graph descends from its entry point. Calls
@@ -115,7 +120,7 @@ func Roots(ctx context.Context, opts Options) ([]Edge, error) {
 	if err != nil {
 		return nil, err
 	}
-	return reachable(loaded, newScope(opts.Boundary, pkgPath, loaded.modPath))
+	return reachable(loaded, newScope(opts.Boundary, pkgPath, loaded.modPath), !opts.NoDeep)
 }
 
 // FormatEdges writes edges as one calls fact per line.
@@ -430,6 +435,23 @@ func (s scope) contains(fn *ssa.Function) bool {
 	return s.inModule(path)
 }
 
+// containsPath reports whether a package is inside the boundary.
+func (s scope) containsPath(pkg string) bool {
+	if s.boundary == BoundaryAll {
+		return true
+	}
+	if pkg == "" {
+		return false
+	}
+	if s.boundary == BoundaryPackage {
+		return pkg == s.pkgPath
+	}
+	if s.boundary == BoundaryStdlib {
+		return s.aboveStdlib(pkg)
+	}
+	return s.inModule(pkg)
+}
+
 // inModule reports whether importPath belongs to the entry point's module.
 func (s scope) inModule(importPath string) bool {
 	if s.modPath == "" {
@@ -456,7 +478,7 @@ func packagePath(fn *ssa.Function) string {
 // reachable walks the static call graph from the entry point and returns
 // every edge inside the scope, routing calls inside conditional bodies
 // through synthetic nodes.
-func reachable(l *loaded, within scope) ([]Edge, error) {
+func reachable(l *loaded, within scope, deep bool) ([]Edge, error) {
 	// Rapid type analysis starts from the entry point, so it covers only
 	// what that entry can reach, and it follows dynamic calls through
 	// function values and interfaces. A static graph cannot see a
@@ -473,14 +495,15 @@ func reachable(l *loaded, within scope) ([]Edge, error) {
 	// visit traverses calls and anonymous functions. A locally defined
 	// closure belongs to its enclosing function even when nothing calls
 	// it statically, as with a cobra RunE closure stored in a struct.
-	// The scope check sits here so every path into visit honors it.
+	// The scope check sits here so every path into visit honors it; deep
+	// mode maps everything and trims afterwards.
 	var visit func(n *callgraph.Node)
 	visit = func(n *callgraph.Node) {
 		if seen[n] {
 			return
 		}
 		seen[n] = true
-		if !within.contains(n.Func) {
+		if isShallowOutside(deep, within, n.Func) {
 			return
 		}
 		for _, e := range n.Out {
@@ -495,7 +518,19 @@ func reachable(l *loaded, within scope) ([]Edge, error) {
 		}
 	}
 	visit(root)
+	if deep {
+		b.trim(within.containsPath)
+	}
 	return b.pairs(), nil
+}
+
+// isShallowOutside reports whether the walk stops at fn: shallow mode stops
+// at anything outside the boundary, deep mode keeps going.
+func isShallowOutside(deep bool, within scope, fn *ssa.Function) bool {
+	if deep {
+		return false
+	}
+	return !within.contains(fn)
 }
 
 // expandStatic adds static out-edges for n, mirroring static.CallGraph for
