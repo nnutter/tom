@@ -19,7 +19,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/callgraph"
@@ -465,7 +464,7 @@ func reachable(l *loaded, within scope) ([]Edge, error) {
 		return nil, fmt.Errorf("no call graph node for %s", l.entry.RelString(nil))
 	}
 	seen := make(map[*callgraph.Node]bool)
-	edges := make(map[Edge]bool)
+	b := newBuilder()
 	files := make(map[string]*ast.File)
 	// visit traverses calls and anonymous functions. A locally defined
 	// closure belongs to its enclosing function even when nothing calls
@@ -481,7 +480,7 @@ func reachable(l *loaded, within scope) ([]Edge, error) {
 			return
 		}
 		for _, e := range n.Out {
-			addEdge(l.prog, files, edges, e)
+			addEdge(l.prog, files, b, e)
 			visit(e.Callee)
 		}
 		for _, anon := range n.Func.AnonFuncs {
@@ -492,17 +491,7 @@ func reachable(l *loaded, within scope) ([]Edge, error) {
 		}
 	}
 	visit(root)
-	out := make([]Edge, 0, len(edges))
-	for e := range edges {
-		out = append(out, e)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Caller != out[j].Caller {
-			return out[i].Caller < out[j].Caller
-		}
-		return out[i].Callee < out[j].Callee
-	})
-	return out, nil
+	return b.pairs(), nil
 }
 
 // expandStatic adds static out-edges for n, mirroring static.CallGraph for
@@ -535,20 +524,17 @@ func isSyntheticCallee(callee *ssa.Function) bool {
 }
 
 // addEdge records a graph edge, expanding conditional bodies into chains
-// of synthetic nodes.
-func addEdge(prog *ssa.Program, files map[string]*ast.File, edges map[Edge]bool, e *callgraph.Edge) {
-	caller := e.Caller.Func.RelString(nil)
-	callee := e.Callee.Func.RelString(nil)
-	nodes := []string{caller}
+// of synthetic nodes attributed to the calling function's package.
+func addEdge(prog *ssa.Program, files map[string]*ast.File, b *builder, e *callgraph.Edge) {
+	callerFn := e.Caller.Func
+	calleeFn := e.Callee.Func
+	prev := b.node(callerFn.RelString(nil), packagePath(callerFn), false)
 	if e.Site != nil {
 		if pos := e.Site.Pos(); pos.IsValid() {
-			nodes = append(nodes, condChain(prog, files, pos)...)
+			prev = b.conditional(prog, files, pos, packagePath(callerFn), prev)
 		}
 	}
-	nodes = append(nodes, callee)
-	for i := 0; i+1 < len(nodes); i++ {
-		edges[Edge{Caller: nodes[i], Callee: nodes[i+1]}] = true
-	}
+	b.link(prev, b.node(calleeFn.RelString(nil), packagePath(calleeFn), false))
 }
 
 // condChain returns the synthetic conditional nodes enclosing the call at
