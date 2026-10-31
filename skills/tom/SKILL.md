@@ -28,15 +28,15 @@ Work top-down:
    Ensure the imports between packages represent logical dependencies.
    For example, higher-level packages import lower-level packages, and so on.
    Avoid deep package hierarchies.
-2. Depth 1 adds the package-level API and file structure: types and package functions, and the package's file structure.
+1. Depth 1 adds the package-level API and file structure: types and package functions, and the package's file structure.
    Declarations are grouped under their file, showing how the package splits across files.
    The surface area of each file should be relatively small, logical, and named consistently.
    Methods should directly follow their receiver type as one consecutive run, in the same file, with no other declarations interleaved; helper functions go before the type or after the last method.
    Constructors should be organized before the type they construct.
    Test files should be testing the contents of their non-test namesake.
-3. Depth 2 adds the data/behavior structure: struct fields and interface methods with their doc-comment summaries, and function/method signatures.
+1. Depth 2 adds the data/behavior structure: struct fields and interface methods with their doc-comment summaries, and function/method signatures.
    The surface area of each struct should fit its logical purpose; avoid god structs.
-4. Depth 3 adds file positions on every declaration and function/method metrics — lines, statements, and complexity — as `//` lines.
+1. Depth 3 adds file positions on every declaration and function/method metrics — lines, statements, and complexity — as `//` lines.
    Functions/methods with high line, statement, or complexity count should be assessed for refactoring options.
 
 ## Caveats
