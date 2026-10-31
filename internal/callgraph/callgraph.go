@@ -22,7 +22,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/callgraph"
-	"golang.org/x/tools/go/callgraph/static"
+	"golang.org/x/tools/go/callgraph/rta"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
@@ -457,7 +457,11 @@ func packagePath(fn *ssa.Function) string {
 // every edge inside the scope, routing calls inside conditional bodies
 // through synthetic nodes.
 func reachable(l *loaded, within scope) ([]Edge, error) {
-	cg := static.CallGraph(l.prog)
+	// Rapid type analysis starts from the entry point, so it covers only
+	// what that entry can reach, and it follows dynamic calls through
+	// function values and interfaces. A static graph cannot see a
+	// callback handed to an outside framework.
+	cg := rta.Analyze([]*ssa.Function{l.entry}, true).CallGraph
 	cg.DeleteSyntheticNodes()
 	root, ok := cg.Nodes[l.entry]
 	if !ok {
