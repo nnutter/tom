@@ -22,6 +22,7 @@ Run "tom map" to map a module or package.`,
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(NewMapCmd())
+	cmd.AddCommand(NewCallsCmd())
 	return cmd
 }
 

@@ -2,7 +2,11 @@
 // of each supported conditional construct.
 package calltest
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/spf13/pflag"
+)
 
 func Root(seed int) string {
 	if seed > 0 {
@@ -47,4 +51,13 @@ func Handler(n int) string {
 
 func dispatch(f func() string) string {
 	return f()
+}
+
+// Dep reaches a third-party package so boundary tests can tell the module
+// and stdlib boundaries apart.
+func Dep() *pflag.FlagSet {
+	fs := pflag.NewFlagSet("calltest", pflag.ContinueOnError)
+	fs.BoolP("verbose", "v", false, "enable verbose output")
+	fs.PrintDefaults()
+	return fs
 }

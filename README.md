@@ -6,6 +6,7 @@ tom (short for tomography) is a CLI that generates a text map of Go source code 
 
 ```sh
 tom map [package] [--depth N|alias] [-u]
+tom calls <entry>
 ```
 
 Depth aliases are `package`, `file`, `function`, and `sub-function` for layers 0-3.
@@ -46,3 +47,40 @@ A blank line precedes each commented declaration.
 - At depth 0 all imports are shown; at deeper layers standard-library and third-party imports are pruned, leaving same-module imports.
 - Imports appearing only in test files render in a separate block under a `// Test only imports` comment.
   Outside a Go module, no import lines are shown.
+
+## Calls
+
+`tom calls` renders the static call graph reachable from an entry point as one `calls` fact per edge, for LLM consumption:
+
+```sh
+tom calls cmd.NewMapCmd
+tom calls ./cmd.NewRootCmd
+tom calls tom/cmd.NewCallsCmd
+tom calls github.com/other/mod/pkg.Type.Method
+```
+
+The entry names a package-qualified function or method.
+The package part accepts the same forms as `tom map`: module-relative, full import path, or directory.
+
+Calls made inside a conditional body (`if`, `for`, `range`, `switch`, `select`) route through a synthetic node named for the construct, so branch structure shows as graph structure:
+
+```text
+calls("example.com/mod/main.main", "if@main.go:12").
+calls("if@main.go:12", "fmt.Println").
+```
+
+Facts are sorted and deduped: they grep (`calls("a"` lists callees), diff cleanly across commits, and feed Datalog engines such as Soufflé for reachability and dead-code queries.
+Closures defined by a reachable function are traversed with it, so e.g. a cobra `RunE` closure's calls appear under `Parent$1`.
+
+### Boundary
+
+The `--boundary` flag stops descent where calls leave a scope.
+Calls that cross the boundary still appear as edges; their callees are leaves, so the boundary itself stays visible.
+
+| Boundary | Stops at |
+| --- | --- |
+| `package` | calls leaving the entry point's package |
+| `module` | calls leaving the entry point's module (default) |
+| `all` | nothing: every reachable call |
+
+For `tom calls cmd.NewMapCmd` in this repository, `package` yields 12 edges, `module` 329, and `all` 11815.

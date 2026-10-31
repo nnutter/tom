@@ -11,6 +11,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// isTestdataNode reports whether name belongs to the testdata package.
+func isTestdataNode(name string) bool {
+	return strings.HasPrefix(name, "github.com/nnutter/tom/internal/callgraph/testdata.") || strings.Contains(name, "@calltest.go:")
+}
+
+func TestParseBoundary(t *testing.T) {
+	for _, want := range []Boundary{BoundaryPackage, BoundaryModule, BoundaryStdlib, BoundaryAll} {
+		got, err := ParseBoundary(string(want))
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+	got, err := ParseBoundary("ALL")
+	require.NoError(t, err)
+	assert.Equal(t, BoundaryAll, got)
+	_, err = ParseBoundary("bogus")
+	require.Error(t, err)
+	assert.Len(t, Boundaries(), 4)
+}
+
+func TestIsStdlibPath(t *testing.T) {
+	for _, path := range []string{"fmt", "os", "internal/abi", "net/http"} {
+		assert.True(t, isStdlibPath(path), path)
+	}
+	for _, path := range []string{"github.com/spf13/pflag", "gopkg.in/yaml.v3", "github.com/nnutter/tom"} {
+		assert.False(t, isStdlibPath(path), path)
+	}
+}
+
 const testEntry = "github.com/nnutter/tom/internal/callgraph/testdata.Root"
 
 func callees(edges []Edge, caller string) []string {
@@ -98,6 +126,64 @@ func TestRootsTraversesLocalClosures(t *testing.T) {
 	pos := "github.com/nnutter/tom/internal/callgraph/testdata.Positive"
 	assert.Contains(t, callees(edges, closure), pos)
 	assert.Contains(t, callees(edges, handler), "github.com/nnutter/tom/internal/callgraph/testdata.dispatch")
+}
+
+func TestBoundaryPackageStopsAtPackageExit(t *testing.T) {
+	edges, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryPackage})
+	require.NoError(t, err)
+	require.NotEmpty(t, edges)
+	// Every caller is in the entry package; calls leaving it are leaves.
+	for _, e := range edges {
+		assert.True(t, isTestdataNode(e.Caller), "caller %q crosses the package boundary", e.Caller)
+	}
+	// The call to fmt leaves the package, so it appears but descends no further.
+	assert.Empty(t, callees(edges, "fmt.Sprint"), "fmt.Sprint should be a leaf")
+	// Positive is in the same package, so its body is still mapped.
+	pos := "github.com/nnutter/tom/internal/callgraph/testdata.Positive"
+	assert.NotEmpty(t, callees(edges, pos))
+}
+
+func TestBoundaryModuleStopsAtModuleExit(t *testing.T) {
+	edges, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryModule})
+	require.NoError(t, err)
+	for _, e := range edges {
+		assert.True(t, isTestdataNode(e.Caller), "caller %q crosses the module boundary", e.Caller)
+	}
+	assert.Empty(t, callees(edges, "fmt.Sprint"), "fmt.Sprint should be a leaf")
+}
+
+func TestBoundaryDefaultIsModule(t *testing.T) {
+	dflt, err := Roots(context.Background(), Options{Entry: testEntry})
+	require.NoError(t, err)
+	module, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryModule})
+	require.NoError(t, err)
+	assert.Equal(t, module, dflt)
+}
+
+func TestBoundaryAllDescendsEverywhere(t *testing.T) {
+	edges, err := Roots(context.Background(), Options{Entry: testEntry, Boundary: BoundaryAll})
+	require.NoError(t, err)
+	assert.NotEmpty(t, callees(edges, "fmt.Sprint"), "fmt.Sprint should be mapped under the all boundary")
+}
+
+func TestBoundaryStdlibDescendsDependenciesButNotStdlib(t *testing.T) {
+	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Dep"
+	module, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule})
+	require.NoError(t, err)
+	stdlib, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryStdlib})
+	require.NoError(t, err)
+	all, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryAll})
+	require.NoError(t, err)
+
+	// The third-party call is a leaf under the module boundary and a
+	// mapped node under the stdlib boundary.
+	pflagCall := "(*github.com/spf13/pflag.FlagSet).BoolP"
+	assert.Empty(t, callees(module, pflagCall))
+	assert.NotEmpty(t, callees(stdlib, pflagCall))
+
+	// The standard library is entered but never descended.
+	assert.Less(t, len(module), len(stdlib))
+	assert.Less(t, len(stdlib), len(all))
 }
 
 func TestRootsRepeatedCallsShareNoState(t *testing.T) {

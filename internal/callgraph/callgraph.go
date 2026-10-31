@@ -46,9 +46,64 @@ type Options struct {
 	// Dir is the directory to resolve packages from; empty means the
 	// current working directory.
 	Dir string
+	// Boundary stops descent at calls leaving the entry point's package
+	// or module. The empty value selects BoundaryModule.
+	Boundary Boundary
 }
 
-// Roots returns the deduped, sorted call edges reachable from opts.Entry.
+// Boundary names how far the graph descends from its entry point. Calls
+// that cross the boundary still appear as edges; their callees are leaves.
+type Boundary string
+
+const (
+	// BoundaryPackage stops at calls leaving the entry point's package.
+	BoundaryPackage Boundary = "package"
+	// BoundaryModule stops at calls leaving the entry point's module.
+	BoundaryModule Boundary = "module"
+	// BoundaryStdlib stops at calls entering the standard library, so
+	// the module's code and its dependencies are mapped.
+	BoundaryStdlib Boundary = "stdlib"
+	// BoundaryAll descends through every reachable call.
+	BoundaryAll Boundary = "all"
+)
+
+// boundaries lists the accepted boundary values in widening order.
+var boundaries = []Boundary{BoundaryPackage, BoundaryModule, BoundaryStdlib, BoundaryAll}
+
+// Boundaries returns the accepted boundary values in widening order.
+func Boundaries() []Boundary {
+	return append([]Boundary(nil), boundaries...)
+}
+
+// ParseBoundary parses a boundary name, matching case-insensitively.
+func ParseBoundary(s string) (Boundary, error) {
+	for _, b := range boundaries {
+		if strings.EqualFold(s, string(b)) {
+			return b, nil
+		}
+	}
+	return "", fmt.Errorf("invalid boundary %q: must be %s", s, boundaryChoices())
+}
+
+// boundaryChoices lists the accepted boundary values for usage text.
+func boundaryChoices() string {
+	names := make([]string, len(boundaries))
+	for i, b := range boundaries {
+		names[i] = string(b)
+	}
+	return strings.Join(names, ", ")
+}
+
+// withDefault returns b, substituting the default boundary when empty.
+func (b Boundary) withDefault() Boundary {
+	if b == "" {
+		return BoundaryModule
+	}
+	return b
+}
+
+// Roots returns the deduped, sorted call edges reachable from opts.Entry
+// within opts.Boundary.
 func Roots(ctx context.Context, opts Options) ([]Edge, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -57,11 +112,11 @@ func Roots(ctx context.Context, opts Options) ([]Edge, error) {
 	if err != nil {
 		return nil, err
 	}
-	prog, entry, err := buildSSA(opts.Dir, pkgPath, name)
+	loaded, err := load(opts.Dir, pkgPath, name)
 	if err != nil {
 		return nil, err
 	}
-	return reachable(prog, entry)
+	return reachable(loaded, newScope(opts.Boundary, pkgPath, loaded.modPath))
 }
 
 // FormatEdges writes edges as one calls fact per line.
@@ -202,26 +257,46 @@ func isUnnamed(pkg *packages.Package) bool {
 	return pkg.PkgPath == ""
 }
 
-// buildSSA loads pkgPath with full syntax, builds SSA, and finds the named
-// entry function or method.
-func buildSSA(dir, pkgPath, name string) (*ssa.Program, *ssa.Function, error) {
+// loaded is a built SSA program with the entry function and the import
+// path of the module that contains it.
+type loaded struct {
+	prog    *ssa.Program
+	entry   *ssa.Function
+	modPath string
+}
+
+// load builds SSA for pkgPath and finds the named entry function.
+func load(dir, pkgPath, name string) (*loaded, error) {
 	initial, err := packages.Load(&packages.Config{
-		Mode: packages.LoadAllSyntax,
+		Mode: packages.LoadAllSyntax | packages.NeedModule,
 		Dir:  dir,
 	}, pkgPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if packages.PrintErrors(initial) > 0 {
-		return nil, nil, fmt.Errorf("packages contain errors")
+		return nil, fmt.Errorf("packages contain errors")
 	}
 	prog, _ := ssautil.AllPackages(initial, ssa.InstantiateGenerics)
 	prog.Build()
 	entry, err := findEntry(prog, pkgPath, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return prog, entry, nil
+	return &loaded{prog: prog, entry: entry, modPath: modulePath(initial)}, nil
+}
+
+// modulePath returns the module path of the first loaded package, or the
+// empty string outside a module.
+func modulePath(initial []*packages.Package) string {
+	if len(initial) == 0 {
+		return ""
+	}
+	mod := initial[0].Module
+	if mod == nil {
+		return ""
+	}
+	return mod.Path
 }
 
 // findEntry locates a package-level function or method by name. A method
@@ -300,14 +375,85 @@ func recvBase(t types.Type) string {
 	return types.TypeString(t, nil)
 }
 
-// reachable walks the static call graph from entry and returns every edge,
-// routing calls inside conditional bodies through synthetic nodes.
-func reachable(prog *ssa.Program, entry *ssa.Function) ([]Edge, error) {
-	cg := static.CallGraph(prog)
+// scope decides which functions the walk descends into. Calls that leave
+// the boundary are still recorded as edges; their callees stay leaves.
+type scope struct {
+	boundary Boundary
+	pkgPath  string
+	modPath  string
+}
+
+// newScope builds a scope for the entry package and module.
+func newScope(boundary Boundary, pkgPath, modPath string) scope {
+	return scope{boundary: boundary.withDefault(), pkgPath: pkgPath, modPath: modPath}
+}
+
+// aboveStdlib reports whether importPath is outside the standard library.
+// The entry point's own module counts as outside even when its path has no
+// dot, which is the go command's marker for a standard library path.
+func (s scope) aboveStdlib(importPath string) bool {
+	if s.inModule(importPath) {
+		return true
+	}
+	return !isStdlibPath(importPath)
+}
+
+// isStdlibPath reports whether importPath belongs to the standard library,
+// using the go command's rule: the first path element has no dot.
+func isStdlibPath(importPath string) bool {
+	return !isImportPath(importPath)
+}
+
+// contains reports whether fn is inside the boundary.
+func (s scope) contains(fn *ssa.Function) bool {
+	if s.boundary == BoundaryAll {
+		return true
+	}
+	path := packagePath(fn)
+	if path == "" {
+		return false
+	}
+	if s.boundary == BoundaryPackage {
+		return path == s.pkgPath
+	}
+	if s.boundary == BoundaryStdlib {
+		return s.aboveStdlib(path)
+	}
+	return s.inModule(path)
+}
+
+// inModule reports whether importPath belongs to the entry point's module.
+func (s scope) inModule(importPath string) bool {
+	if s.modPath == "" {
+		return importPath == s.pkgPath
+	}
+	if importPath == s.modPath {
+		return true
+	}
+	return strings.HasPrefix(importPath, s.modPath+"/")
+}
+
+// packagePath returns the import path of fn's package, or the empty string
+// for functions outside any package.
+func packagePath(fn *ssa.Function) string {
+	if fn == nil {
+		return ""
+	}
+	if fn.Pkg == nil {
+		return ""
+	}
+	return fn.Pkg.Pkg.Path()
+}
+
+// reachable walks the static call graph from the entry point and returns
+// every edge inside the scope, routing calls inside conditional bodies
+// through synthetic nodes.
+func reachable(l *loaded, within scope) ([]Edge, error) {
+	cg := static.CallGraph(l.prog)
 	cg.DeleteSyntheticNodes()
-	root, ok := cg.Nodes[entry]
+	root, ok := cg.Nodes[l.entry]
 	if !ok {
-		return nil, fmt.Errorf("no call graph node for %s", entry.RelString(nil))
+		return nil, fmt.Errorf("no call graph node for %s", l.entry.RelString(nil))
 	}
 	seen := make(map[*callgraph.Node]bool)
 	edges := make(map[Edge]bool)
@@ -315,14 +461,18 @@ func reachable(prog *ssa.Program, entry *ssa.Function) ([]Edge, error) {
 	// visit traverses calls and anonymous functions. A locally defined
 	// closure belongs to its enclosing function even when nothing calls
 	// it statically, as with a cobra RunE closure stored in a struct.
+	// The scope check sits here so every path into visit honors it.
 	var visit func(n *callgraph.Node)
 	visit = func(n *callgraph.Node) {
 		if seen[n] {
 			return
 		}
 		seen[n] = true
+		if !within.contains(n.Func) {
+			return
+		}
 		for _, e := range n.Out {
-			addEdge(prog, files, edges, e)
+			addEdge(l.prog, files, edges, e)
 			visit(e.Callee)
 		}
 		for _, anon := range n.Func.AnonFuncs {
