@@ -24,6 +24,7 @@ func TestIndexServesForm(t *testing.T) {
 	assert.Contains(t, body, `data-bind="entry"`)
 	assert.Contains(t, body, "/assets/datastar.js")
 	assert.Contains(t, body, "/assets/pico.min.css")
+	assert.Contains(t, body, "/assets/graph.js")
 	assert.Contains(t, body, `id="result"`)
 }
 
@@ -60,7 +61,8 @@ func TestGraphRendersFactsAndSVG(t *testing.T) {
 	body := w.Body.String()
 	assert.Contains(t, body, "testdata.Root", "facts list the entry")
 	assert.Contains(t, body, "if@calltest.go", "facts list the conditional node")
-	assert.Contains(t, body, "<svg")
+	assert.Contains(t, body, "data-graph", "the graph is sent for client navigation")
+	assert.Contains(t, body, "data-navigator")
 	assert.Contains(t, body, "<pre>")
 }
 
@@ -106,39 +108,12 @@ func TestGraphRejectsForeignOrigin(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Result().StatusCode)
 }
 
-func TestSVGLayersByDepth(t *testing.T) {
-	edges := []callgraph.Edge{
-		{Caller: "a.Main", Callee: "if@a.go:1"},
-		{Caller: "if@a.go:1", Callee: "fmt.Println"},
-		{Caller: "a.Main", Callee: "a.Helper"},
-		{Caller: "a.Main", Callee: "a.Main"},
-	}
-	out := svgGraph("a.Main", edges, 100)
-	assert.Contains(t, out, "<svg")
-	assert.Contains(t, out, "#dbeafe", "entry node is highlighted")
-	assert.Contains(t, out, "#fef3c7", "synthetic node is highlighted")
-	assert.Equal(t, 3, strings.Count(out, "<line"), "self edge is not drawn")
-	assert.Less(t, strings.Index(out, "a.Main"), strings.Index(out, "fmt.Println"),
-		"entry layers before its transitive callee")
-}
-
-func TestSVGTruncates(t *testing.T) {
-	edges := []callgraph.Edge{
-		{Caller: "a.Main", Callee: "if@a.go:1"},
-		{Caller: "if@a.go:1", Callee: "fmt.Println"},
-	}
-	assert.False(t, truncated(edges, 100))
-	assert.True(t, truncated(edges, 2))
-	out := svgGraph("a.Main", edges, 2)
-	assert.NotContains(t, out, "fmt.Println")
-}
-
 func TestGraphShowsThroughByDefault(t *testing.T) {
 	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted"}`, "http://example.com", "example.com")
 	require.Equal(t, http.StatusOK, w.Result().StatusCode)
 	body := w.Body.String()
 	assert.Contains(t, body, "through(&#34;", "compacted facts render by default")
-	assert.Contains(t, body, "via sort.Slice")
+	assert.Contains(t, body, "&#34;via&#34;:&#34;sort.Slice&#34;", "the navigator receives compacted paths")
 }
 
 func TestGraphNoCompactToggle(t *testing.T) {

@@ -110,9 +110,13 @@ The graph follows dynamic dispatch, so interface calls and function values are i
 ## Web
 
 `tom web` serves a call graph browser UI (default `:8080`).
-Enter an entry point, pick a boundary, and choose deep and compact; the page shows the facts and a layered SVG graph.
-The entry is blue, conditional nodes are yellow, compacted paths are dashed, and every label carries its full name as a tooltip.
-The SVG draws the first 300 nodes; facts always list the full graph.
+Enter an entry point, pick a boundary, and choose deep and compact.
+The view shows three rows: the current node's parents, the current node, and its children.
+Click a node to move there; leaves are not clickable.
+Arrow keys move between siblings (left and right) and generations (up and down).
+A minimap shows the whole graph with the current node highlighted.
+The entry is blue and conditional nodes are yellow.
+The graph is sent once and every move redraws locally, so navigation stays fast for large graphs.
 
 The UI follows the ni stack: server-rendered pages with Pico CSS and
 Datastar for reactivity and fragment patching, both vendored locally under `internal/web/assets` so pages work without CDN access.

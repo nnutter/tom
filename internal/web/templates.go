@@ -12,13 +12,14 @@ const pageTemplates = `
 <title>{{.Title}} · tom</title>
 <link rel="stylesheet" href="` + PicoCSS + `">
 <script type="module" src="` + DatastarScript + `"></script>
+<script type="module" src="/assets/graph.js"></script>
 <style>
   :root { --pico-font-size: 87.5%; }
   .container { max-width: 72rem; }
   form button[type="submit"] { width: auto; }
-  svg text { font-family: monospace; }
   pre { overflow: auto; max-height: 24rem; }
-  .graph-scroll { overflow: auto; border: 1px solid var(--pico-muted-border-color); border-radius: .25rem; }
+  .navigator { overflow-x: auto; border: 1px solid var(--pico-muted-border-color); border-radius: .25rem; margin-bottom: .5rem; }
+  .minimap { width: 100%; height: 150px; border: 1px solid var(--pico-muted-border-color); border-radius: .25rem; cursor: crosshair; }
   .meta { color: var(--pico-muted-color); }
 </style>
 </head>
@@ -63,8 +64,11 @@ const pageTemplates = `
 {{end}}
 
 {{define "result"}}<div id="result">
-  <p class="meta">{{.Count}} edges from <code>{{.Entry}}</code> within the <strong>{{.Boundary}}</strong> boundary{{if .Truncated}} (graph shows the first {{.Cap}} nodes; facts list every edge){{end}}.</p>
-  <div class="graph-scroll">{{.SVG}}</div>
+  <p class="meta">{{.Count}} edges from <code>{{.Entry}}</code> within the <strong>{{.Boundary}}</strong> boundary.</p>
+  <div class="navigator" data-navigator></div>
+  <canvas class="minimap" data-minimap></canvas>
+  <p class="meta">↑ parent · ↓ child · ← → siblings. Leaves are not clickable.</p>
+  <pre data-graph hidden>{{.Graph}}</pre>
   <details><summary>Facts</summary><pre>{{.Facts}}</pre></details>
 </div>{{end}}
 `

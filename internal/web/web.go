@@ -8,6 +8,7 @@ package web
 
 import (
 	"embed"
+	"encoding/json"
 	"html/template"
 	"io/fs"
 	"net/http"
@@ -27,10 +28,6 @@ const DatastarScript = "/assets/datastar.js"
 // PicoCSS is the vendored Pico CSS v2.0.6 stylesheet, served locally from
 // the embedded assets.
 const PicoCSS = "/assets/pico.min.css"
-
-// maxSVGNodes caps the nodes drawn in the graph view. Facts always list
-// the full graph; the SVG notes when it truncates.
-const maxSVGNodes = 300
 
 // Server is the web UI adapter. It is stateless: every render computes its
 // call graph on demand.
@@ -102,15 +99,18 @@ func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
 		patchError(w, r, err.Error())
 		return
 	}
+	graph, err := graphData(canonical, edges)
+	if err != nil {
+		patchError(w, r, err.Error())
+		return
+	}
 	sse := ds.NewSSE(w, r)
 	data := resultData{
-		Entry:     canonical,
-		Boundary:  string(boundary),
-		Count:     len(edges),
-		Cap:       maxSVGNodes,
-		SVG:       template.HTML(svgGraph(canonical, edges, maxSVGNodes)), //nolint:gosec // escaped in svgGraph
-		Truncated: truncated(edges, maxSVGNodes),
-		Facts:     facts.String(),
+		Entry:    canonical,
+		Boundary: string(boundary),
+		Count:    len(edges),
+		Graph:    graph,
+		Facts:    facts.String(),
 	}
 	var out strings.Builder
 	if err := s.tpl.ExecuteTemplate(&out, "result", data); err != nil {
@@ -163,13 +163,40 @@ func boundaryOr(s string) (callgraph.Boundary, error) {
 
 // resultData renders the #result fragment.
 type resultData struct {
-	Entry     string
-	Boundary  string
-	Count     int
-	Cap       int
-	SVG       template.HTML
-	Truncated bool
-	Facts     string
+	Entry    string
+	Boundary string
+	Count    int
+	Graph    string
+	Facts    string
+}
+
+// graphPayload is the graph the browser navigates. The server sends it
+// once; every move redraws locally.
+type graphPayload struct {
+	Entry string      `json:"entry"`
+	Edges []graphEdge `json:"edges"`
+}
+
+// graphEdge is one fact: a direct call leaves Via empty, a compacted path
+// names the node where it left the boundary.
+type graphEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Via  string `json:"via,omitempty"`
+}
+
+// graphData returns the graph as JSON. The template renders it as text
+// content, so the browser hands the client the unescaped JSON.
+func graphData(entry string, edges []callgraph.Edge) (string, error) {
+	payload := graphPayload{Entry: entry, Edges: make([]graphEdge, len(edges))}
+	for i, e := range edges {
+		payload.Edges[i] = graphEdge{From: e.Caller, To: e.Callee, Via: e.Via}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 // sameOrigin rejects state-changing requests from other origins.

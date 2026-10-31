@@ -1,0 +1,490 @@
+// Navigator for the tom call graph.
+//
+// The server sends the whole graph once, as JSON. Every move redraws
+// locally from that data, so navigation stays well under 100ms even for
+// graphs with tens of thousands of edges. The view shows three rows:
+// the current node's parents, the current node, and its children.
+// Leaves are not clickable. Arrow keys move between siblings (left and
+// right) and generations (up and down). The minimap shows the whole
+// graph with the current node highlighted.
+
+const nodeH = 26;
+const gapX = 10;
+const rowGap = 60;
+const pad = 16;
+const charW = 7.1;
+const labelMax = 40;
+const minimapH = 150;
+
+// state is the current graph and the path from the entry to the node
+// on screen. The path's last entry is the current node, and the one
+// before it is the parent left and right move among.
+let state = null;
+
+// minimap caches the static overview for one graph and canvas size.
+// Navigation only repaints the highlight on top of it.
+let minimap = null;
+
+// mounted is the JSON last rendered, so a mutation caused by our own
+// redraw does not restart navigation.
+let mounted = "";
+
+// shortName keeps both ends of a long name so packages and functions
+// stay recognizable.
+function shortName(name) {
+  if (name.length <= labelMax) {
+    return name;
+  }
+  return name.slice(0, 17) + "…" + name.slice(-17);
+}
+
+// nodeWidth estimates the chip width from the shortened label.
+function nodeWidth(name) {
+  return Math.min(300, Math.max(64, shortName(name).length * charW + 24));
+}
+
+// buildModel indexes the facts for navigation. A node is a leaf when no
+// fact leaves it. Self-edges carry no navigation, so they are skipped.
+function buildModel(raw) {
+  const children = new Map();
+  const parents = new Map();
+  const nodes = new Set([raw.entry]);
+  const ensure = (name) => {
+    nodes.add(name);
+    if (!children.has(name)) {
+      children.set(name, []);
+    }
+    if (!parents.has(name)) {
+      parents.set(name, []);
+    }
+  };
+  ensure(raw.entry);
+  for (const edge of raw.edges) {
+    if (edge.from === edge.to) {
+      continue;
+    }
+    ensure(edge.from);
+    ensure(edge.to);
+    children.get(edge.from).push({ name: edge.to, via: edge.via || "" });
+    parents.get(edge.to).push(edge.from);
+  }
+  for (const [name, list] of children) {
+    const byName = new Map();
+    for (const child of list) {
+      const prev = byName.get(child.name);
+      if (!prev) {
+        byName.set(child.name, { name: child.name, vias: child.via ? [child.via] : [] });
+        continue;
+      }
+      if (child.via && !prev.vias.includes(child.via)) {
+        prev.vias.push(child.via);
+      }
+    }
+    children.set(name, [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : 1)));
+  }
+  for (const [name, list] of parents) {
+    parents.set(name, [...new Set(list)].sort());
+  }
+  const leaf = new Set([...nodes].filter((name) => children.get(name).length === 0));
+  return { entry: raw.entry, children, parents, leaf, nodes };
+}
+
+// bfsPath returns the shortest path from the entry to target, which
+// keeps the highlighted parent coherent after a jump.
+function bfsPath(model, target) {
+  if (target === model.entry) {
+    return [model.entry];
+  }
+  const prev = new Map([[model.entry, ""]]);
+  const queue = [model.entry];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const child of model.children.get(cur)) {
+      if (prev.has(child.name)) {
+        continue;
+      }
+      prev.set(child.name, cur);
+      if (child.name === target) {
+        const path = [];
+        for (let at = target; at; at = prev.get(at)) {
+          path.push(at);
+        }
+        return path.reverse();
+      }
+      queue.push(child.name);
+    }
+  }
+  return [target];
+}
+
+// current is the node on screen.
+function current() {
+  return state.path[state.path.length - 1];
+}
+
+// activeParent is the parent left and right navigate among. It is the
+// node we arrived from, or nothing at the entry.
+function activeParent() {
+  if (state.path.length < 2) {
+    return "";
+  }
+  return state.path[state.path.length - 2];
+}
+
+// siblings are the children of the active parent, in display order.
+function siblings() {
+  const parent = activeParent();
+  if (!parent) {
+    return [current()];
+  }
+  return state.model.children.get(parent).map((child) => child.name);
+}
+
+// moveSibling moves to the previous or next sibling, wrapping around.
+function moveSibling(dir) {
+  const names = siblings();
+  const idx = names.indexOf(current());
+  if (idx < 0 || names.length < 2) {
+    return;
+  }
+  const next = names[(idx + dir + names.length) % names.length];
+  state.path = state.path.slice(0, -1).concat(next);
+  draw();
+}
+
+// moveUp moves to the parent we arrived from.
+function moveUp() {
+  if (state.path.length < 2) {
+    return;
+  }
+  state.path = state.path.slice(0, -1);
+  draw();
+}
+
+// moveDown moves to the current node's first child.
+function moveDown() {
+  const kids = state.model.children.get(current());
+  if (!kids.length) {
+    return;
+  }
+  state.path = state.path.concat(kids[0].name);
+  draw();
+}
+
+// jumpTo repositions the view on name. Leaves are not clickable, and a
+// jump takes the shortest path from the entry so the parent row stays
+// meaningful.
+function jumpTo(name) {
+  if (name === current() || state.model.leaf.has(name)) {
+    return;
+  }
+  state.path = bfsPath(state.model, name);
+  draw();
+}
+
+// onKey handles arrow navigation while the graph is shown, leaving text
+// entry alone.
+function onKey(ev) {
+  if (!state) {
+    return;
+  }
+  const tag = ev.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return;
+  }
+  const moves = {
+    ArrowLeft: () => moveSibling(-1),
+    ArrowRight: () => moveSibling(1),
+    ArrowUp: moveUp,
+    ArrowDown: moveDown,
+  };
+  const move = moves[ev.key];
+  if (!move) {
+    return;
+  }
+  ev.preventDefault();
+  move();
+}
+
+// escapeText escapes text for HTML content and attributes.
+function escapeText(text) {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+// viasBetween returns the via labels of the fact from parent to child.
+function viasBetween(parent, child) {
+  const list = state.model.children.get(parent) || [];
+  const found = list.find((entry) => entry.name === child);
+  if (!found) {
+    return [];
+  }
+  return found.vias;
+}
+
+// chip renders one node. Leaves and the current node carry no click.
+function chip(name, x, y, opts) {
+  const w = nodeWidth(name);
+  let fill = "#f8fafc";
+  if (name.includes("@")) {
+    fill = "#fef3c7";
+  } else if (name === state.model.entry) {
+    fill = "#dbeafe";
+  }
+  const active = opts.current || opts.activeParent;
+  const stroke = active ? "#2563eb" : "#64748b";
+  const strokeW = active ? 2.5 : 1;
+  const leaf = state.model.leaf.has(name);
+  const clickable = !leaf && !opts.current;
+  const title = [name, ...opts.vias.map((via) => "via " + via)].join("\n");
+  return (
+    `<g data-name="${escapeText(name)}" data-leaf="${clickable ? "0" : "1"}"` +
+    ` style="cursor: ${clickable ? "pointer" : "default"}">` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${nodeH}" rx="4" fill="${fill}"` +
+    ` stroke="${stroke}" stroke-width="${strokeW}"/>` +
+    `<text x="${x + 12}" y="${y + 17}">${escapeText(shortName(name))}</text>` +
+    `<title>${escapeText(title)}</title></g>`
+  );
+}
+
+// rowPlaces lays names out centered in a row of the given width.
+function rowPlaces(names, svgW) {
+  const widths = names.map(nodeWidth);
+  const total = widths.reduce((sum, w) => sum + w, 0) + gapX * Math.max(0, names.length - 1);
+  let x = pad + Math.max(0, (svgW - 2 * pad - total) / 2);
+  return names.map((name, i) => {
+    const place = { name, x, w: widths[i] };
+    x += widths[i] + gapX;
+    return place;
+  });
+}
+
+// renderSVG renders the three rows and the lines between them.
+function renderSVG() {
+  const model = state.model;
+  const cur = current();
+  const parent = activeParent();
+  const parents = model.parents.get(cur);
+  const kids = model.children.get(cur);
+  const rows = [parents, [cur], kids.map((child) => child.name)];
+  const rowWidths = rows.map((names) => {
+    if (!names.length) {
+      return 0;
+    }
+    return names.reduce((sum, name) => sum + nodeWidth(name), 0) + gapX * (names.length - 1);
+  });
+  const svgW = Math.max(pad * 2, ...rowWidths.map((w) => w + 2 * pad));
+  const ys = [pad, pad + nodeH + rowGap, pad + 2 * (nodeH + rowGap)];
+  const placed = [
+    rowPlaces(parents, svgW),
+    rowPlaces([cur], svgW),
+    rowPlaces(kids.map((child) => child.name), svgW),
+  ];
+  const centerOf = (place) => place.x + place.w / 2;
+  const currentPlace = placed[1][0];
+  const parts = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${ys[2] + nodeH + pad}" font-family="monospace" font-size="12">`,
+    `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#94a3b8"/></marker></defs>`,
+  ];
+  const labelParents = parents.length <= 4;
+  const labelChildren = kids.length <= 4;
+  for (const place of placed[0]) {
+    parts.push(line(centerOf(place), ys[0] + nodeH, centerOf(currentPlace), ys[1], viasBetween(place.name, cur), labelParents));
+    parts.push(chip(place.name, place.x, ys[0], { activeParent: place.name === parent, vias: viasBetween(place.name, cur) }));
+  }
+  for (const place of placed[2]) {
+    const vias = (kids.find((child) => child.name === place.name) || { vias: [] }).vias;
+    parts.push(line(centerOf(currentPlace), ys[1] + nodeH, centerOf(place), ys[2], vias, labelChildren));
+    parts.push(chip(place.name, place.x, ys[2], { vias }));
+  }
+  parts.push(chip(cur, currentPlace.x, ys[1], { current: true, vias: [] }));
+  parts.push("</svg>");
+  return parts.join("");
+}
+
+// line draws one connector. Compacted paths are dashed. Via labels are drawn
+// only for sparse rows, because a dense row shares one via and the labels
+// would stack on each other. The chip tooltip always carries the via.
+function line(x1, y1, x2, y2, vias, showLabel) {
+  const dashed = vias.length ? ' stroke-dasharray="4 3"' : "";
+  let out = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#94a3b8" marker-end="url(#arrow)"${dashed}/>`;
+  if (showLabel && vias.length === 1) {
+    out += `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 4}" text-anchor="middle" font-size="10" fill="#64748b">${escapeText(shortName(vias[0]))}</text>`;
+  }
+  return out;
+}
+
+// draw rebuilds the rows and repaints the minimap highlight.
+function draw() {
+  const nav = document.querySelector("[data-navigator]");
+  const canvas = document.querySelector("[data-minimap]");
+  if (!nav || !canvas || !state) {
+    return;
+  }
+  nav.innerHTML = renderSVG();
+  const currentChip = nav.querySelector('[data-name="' + CSS.escape(current()) + '"][data-leaf="1"]');
+  if (currentChip) {
+    currentChip.scrollIntoView({ inline: "center", block: "nearest" });
+  }
+  paintMinimap(canvas);
+}
+
+// onClick repositions the view on a clicked node. Leaves carry no click.
+function onClick(ev) {
+  const chipEl = ev.target.closest("[data-name]");
+  if (!chipEl || chipEl.dataset.leaf === "1") {
+    return;
+  }
+  jumpTo(chipEl.dataset.name);
+}
+
+// depthsOf returns the shortest-path depth of every node from the entry.
+function depthsOf(model) {
+  const depth = new Map([[model.entry, 0]]);
+  const queue = [model.entry];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const child of model.children.get(cur)) {
+      if (depth.has(child.name)) {
+        continue;
+      }
+      depth.set(child.name, depth.get(cur) + 1);
+      queue.push(child.name);
+    }
+  }
+  return depth;
+}
+
+// buildMinimap lays every node out by depth and draws the static layer
+// once. Navigation repaints only the highlight.
+function buildMinimap(model, w, h) {
+  const depth = depthsOf(model);
+  let maxDepth = 0;
+  for (const d of depth.values()) {
+    maxDepth = Math.max(maxDepth, d);
+  }
+  const rows = [];
+  for (let i = 0; i <= maxDepth; i++) {
+    rows.push([]);
+  }
+  for (const name of model.nodes) {
+    rows[depth.get(name) ?? 0].push(name);
+  }
+  for (const row of rows) {
+    row.sort();
+  }
+  const rowH = h / rows.length;
+  const rects = new Map();
+  const off = document.createElement("canvas");
+  off.width = w;
+  off.height = h;
+  const ctx = off.getContext("2d");
+  ctx.fillStyle = "#e2e8f0";
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const cellW = w / row.length;
+    for (let j = 0; j < row.length; j++) {
+      const x = j * cellW;
+      const y = i * rowH;
+      ctx.fillRect(x, y, Math.max(1, cellW - 0.5), Math.max(1, rowH - 1));
+      rects.set(row[j], { x, y, w: cellW, h: rowH });
+    }
+  }
+  return { off, rects, w, h };
+}
+
+// paintMinimap draws the overview with the current node, its path, and
+// its neighbors highlighted.
+function paintMinimap(canvas) {
+  const w = canvas.clientWidth || 600;
+  if (!minimap || minimap.w !== w) {
+    minimap = buildMinimap(state.model, w, minimapH);
+  }
+  canvas.width = w;
+  canvas.height = minimapH;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(minimap.off, 0, 0);
+  const cur = current();
+  const paint = (name, color) => {
+    const rect = minimap.rects.get(name);
+    if (!rect) {
+      return;
+    }
+    ctx.fillStyle = color;
+    ctx.fillRect(rect.x, rect.y, Math.max(1, rect.w - 0.5), Math.max(1, rect.h - 1));
+  };
+  for (const name of state.path) {
+    paint(name, "#bfdbfe");
+  }
+  for (const name of state.model.parents.get(cur)) {
+    paint(name, "#fcd34d");
+  }
+  for (const child of state.model.children.get(cur)) {
+    paint(child.name, "#86efac");
+  }
+  paint(cur, "#2563eb");
+}
+
+// onMinimapClick repositions the view on the node under the pointer.
+function onMinimapClick(ev) {
+  if (!minimap) {
+    return;
+  }
+  const bounds = ev.currentTarget.getBoundingClientRect();
+  const x = ev.clientX - bounds.left;
+  const y = ev.clientY - bounds.top;
+  for (const [name, rect] of minimap.rects) {
+    if (x < rect.x || x >= rect.x + rect.w || y < rect.y || y >= rect.y + rect.h) {
+      continue;
+    }
+    jumpTo(name);
+    return;
+  }
+}
+
+// mount renders a freshly patched graph, resetting navigation to the entry.
+function mount() {
+  const data = document.querySelector("pre[data-graph]");
+  if (!data || data.textContent === mounted) {
+    return;
+  }
+  mounted = data.textContent;
+  const raw = JSON.parse(mounted);
+  state = { model: buildModel(raw), path: [raw.entry] };
+  minimap = null;
+  const nav = document.querySelector("[data-navigator]");
+  const canvas = document.querySelector("[data-minimap]");
+  if (nav) {
+    nav.onclick = onClick;
+  }
+  if (canvas) {
+    canvas.onclick = onMinimapClick;
+  }
+  draw();
+}
+
+// schedule coalesces the burst of mutations a patch produces into one mount.
+let pending = false;
+function schedule() {
+  if (pending) {
+    return;
+  }
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    mount();
+  });
+}
+
+// The observer watches the body because a patch replaces the result
+// element the data arrives in.
+new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+document.addEventListener("keydown", onKey);
+window.addEventListener("resize", () => {
+  minimap = null;
+  draw();
+});
+schedule();
