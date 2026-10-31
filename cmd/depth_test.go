@@ -27,7 +27,7 @@ func TestDepthFlagAcceptsAlias(t *testing.T) {
 	var out bytes.Buffer
 	c := NewRootCmd("dev")
 	c.SetOut(&out)
-	c.SetArgs([]string{"--depth", "file"})
+	c.SetArgs([]string{"map", "--depth", "file"})
 	require.NoError(t, c.Execute())
 	assert.Contains(t, out.String(), "package mapgen")
 }

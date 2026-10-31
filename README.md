@@ -5,13 +5,13 @@ tom (short for tomography) is a CLI that generates a text map of Go source code 
 ## Usage
 
 ```sh
-tom [package] [--depth N|alias] [-u]
+tom map [package] [--depth N|alias] [-u]
 ```
 
 Depth aliases are `package`, `file`, `function`, and `sub-function` for layers 0-3.
 
 With no argument, tom maps the whole Go module containing the current directory.
-Otherwise the argument is a package: `tom/cmd` maps one package, `tom/cmd/...` maps its subtree, and a full import path works too.
+Otherwise the argument is a package: `tom map cmd` maps one package, `tom map cmd/...` maps its subtree, and a full import path works too.
 Absolute paths and dot-relative paths are plain directories, which always scan recursively.
 
 | Depth | Slice |
