@@ -1,0 +1,207 @@
+// Package web serves the tom call graph browser UI.
+//
+// Pages are server-rendered with Pico CSS for styling and Datastar for
+// reactivity and fragment patching. The browser never runs analysis:
+// handlers compute call graphs through internal/callgraph and patch the
+// result fragment over SSE.
+package web
+
+import (
+	"embed"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"strings"
+
+	ds "github.com/starfederation/datastar-go/datastar"
+
+	"github.com/nnutter/tom/internal/callgraph"
+)
+
+// DatastarScript is the vendored Datastar v1.0.0 client bundle, served
+// locally so pages work without CDN access. Datastar supplies reactivity
+// and SSE patching only; all styling comes from Pico CSS.
+const DatastarScript = "/assets/datastar.js"
+
+// PicoCSS is the vendored Pico CSS v2.0.6 stylesheet, served locally from
+// the embedded assets.
+const PicoCSS = "/assets/pico.min.css"
+
+// maxSVGNodes caps the nodes drawn in the graph view. Facts always list
+// the full graph; the SVG notes when it truncates.
+const maxSVGNodes = 300
+
+// Server is the web UI adapter. It is stateless: every render computes its
+// call graph on demand.
+type Server struct {
+	tpl *template.Template
+}
+
+// NewServer builds a UI server.
+func NewServer() *Server {
+	return &Server{tpl: template.Must(template.New("web").Parse(pageTemplates))}
+}
+
+//go:embed assets
+var assetsFS embed.FS
+
+// Handler returns the web routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	if assets, err := fs.Sub(assetsFS, "assets"); err == nil {
+		mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
+	}
+	mux.HandleFunc("GET /{$}", s.index)
+	mux.Handle("POST /graph", sameOrigin(http.HandlerFunc(s.graph)))
+	return mux
+}
+
+// graphSignals carries the Datastar signals of the entry form.
+type graphSignals struct {
+	Entry    string `json:"entry"`
+	Boundary string `json:"boundary"`
+}
+
+// graph computes the call graph for the posted entry and patches #result.
+func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
+	var signals graphSignals
+	if err := ds.ReadSignals(r, &signals); err != nil {
+		patchError(w, r, "Read the entry signal: "+err.Error())
+		return
+	}
+	entry := strings.TrimSpace(signals.Entry)
+	if entry == "" {
+		patchError(w, r, "Enter an entry point, such as cmd.NewMapCmd.")
+		return
+	}
+	canonical, err := callgraph.Resolve("", entry)
+	if err != nil {
+		patchError(w, r, err.Error())
+		return
+	}
+	boundary, err := boundaryOr(signals.Boundary)
+	if err != nil {
+		patchError(w, r, err.Error())
+		return
+	}
+	edges, err := callgraph.Roots(r.Context(), callgraph.Options{Entry: entry, Boundary: boundary})
+	if err != nil {
+		patchError(w, r, err.Error())
+		return
+	}
+	var facts strings.Builder
+	if err := callgraph.FormatEdges(&facts, edges); err != nil {
+		patchError(w, r, err.Error())
+		return
+	}
+	sse := ds.NewSSE(w, r)
+	data := resultData{
+		Entry:     canonical,
+		Boundary:  string(boundary),
+		Count:     len(edges),
+		Cap:       maxSVGNodes,
+		SVG:       template.HTML(svgGraph(canonical, edges, maxSVGNodes)), //nolint:gosec // escaped in svgGraph
+		Truncated: truncated(edges, maxSVGNodes),
+		Facts:     facts.String(),
+	}
+	var out strings.Builder
+	if err := s.tpl.ExecuteTemplate(&out, "result", data); err != nil {
+		patchError(w, r, "render: "+err.Error())
+		return
+	}
+	_ = sse.PatchElements(out.String(), ds.WithSelectorID("result"))
+}
+
+// index renders the entry form and an empty result.
+func (s *Server) index(w http.ResponseWriter, r *http.Request) {
+	var out strings.Builder
+	data := map[string]string{"Title": "Call graph"}
+	if err := s.tpl.ExecuteTemplate(&out, "index", data); err != nil {
+		http.Error(w, "render: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(out.String()))
+}
+
+// patchError patches #result with a plain error message.
+func patchError(w http.ResponseWriter, r *http.Request, msg string) {
+	sse := ds.NewSSE(w, r)
+	var out strings.Builder
+	out.WriteString(`<div id="result"><p><strong>Error:</strong> `)
+	template.HTMLEscape(&out, []byte(msg))
+	out.WriteString("</p></div>")
+	_ = sse.PatchElements(out.String(), ds.WithSelectorID("result"))
+}
+
+// boundaryOr parses a boundary signal, defaulting an empty signal to the
+// module boundary.
+func boundaryOr(s string) (callgraph.Boundary, error) {
+	if s == "" {
+		return callgraph.BoundaryModule, nil
+	}
+	return callgraph.ParseBoundary(s)
+}
+
+// resultData renders the #result fragment.
+type resultData struct {
+	Entry     string
+	Boundary  string
+	Count     int
+	Cap       int
+	SVG       template.HTML
+	Truncated bool
+	Facts     string
+}
+
+// sameOrigin rejects state-changing requests from other origins.
+func sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isSameOrigin(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Error(w, "invalid request origin", http.StatusForbidden)
+	})
+}
+
+// isSameOrigin reports whether the request carries this server's origin.
+func isSameOrigin(r *http.Request) bool {
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil {
+		return false
+	}
+	if origin.User != nil {
+		return false
+	}
+	if hasPath(origin) {
+		return false
+	}
+	if hasQueryOrFragment(origin) {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if origin.Scheme != scheme {
+		return false
+	}
+	return strings.EqualFold(origin.Host, r.Host)
+}
+
+// hasPath reports whether the origin URL sneaks in a path.
+func hasPath(origin *url.URL) bool {
+	return origin.Path != ""
+}
+
+// hasQueryOrFragment reports whether the origin URL sneaks in extras.
+func hasQueryOrFragment(origin *url.URL) bool {
+	return origin.RawQuery != "" || hasFragment(origin)
+}
+
+// hasFragment reports whether the origin URL sneaks in a fragment.
+func hasFragment(origin *url.URL) bool {
+	return origin.Fragment != ""
+}

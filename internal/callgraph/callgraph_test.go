@@ -108,6 +108,14 @@ func TestRootsRoutesConditionalsThroughSyntheticNodes(t *testing.T) {
 	assert.Contains(t, callees(edges, negCalls[0]), "fmt.Sprint")
 }
 
+func TestResolve(t *testing.T) {
+	canonical, err := Resolve("", "internal/callgraph/testdata.Root")
+	require.NoError(t, err)
+	assert.Equal(t, testEntry, canonical)
+	_, err = Resolve("", "nodots")
+	assert.Error(t, err)
+}
+
 func TestRootsAcceptsModuleRelativeEntry(t *testing.T) {
 	edges, err := Roots(context.Background(), Options{Entry: "internal/callgraph/testdata.Root"})
 	require.NoError(t, err)

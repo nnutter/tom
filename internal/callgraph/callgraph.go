@@ -375,6 +375,15 @@ func recvBase(t types.Type) string {
 	return types.TypeString(t, nil)
 }
 
+// Resolve returns the canonical "pkgPath.Name" form of an entry.
+func Resolve(dir, entry string) (string, error) {
+	pkgPath, name, err := splitEntry(dir, entry)
+	if err != nil {
+		return "", err
+	}
+	return pkgPath + "." + name, nil
+}
+
 // scope decides which functions the walk descends into. Calls that leave
 // the boundary are still recorded as edges; their callees stay leaves.
 type scope struct {

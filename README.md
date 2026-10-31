@@ -7,6 +7,7 @@ tom (short for tomography) is a CLI that generates a text map of Go source code 
 ```sh
 tom map [package] [--depth N|alias] [-u]
 tom calls <entry>
+tom web [--addr :8080]
 ```
 
 Depth aliases are `package`, `file`, `function`, and `sub-function` for layers 0-3.
@@ -81,6 +82,17 @@ Calls that cross the boundary still appear as edges; their callees are leaves, s
 | --- | --- |
 | `package` | calls leaving the entry point's package |
 | `module` | calls leaving the entry point's module (default) |
+| `stdlib` | calls entering the standard library |
 | `all` | nothing: every reachable call |
 
-For `tom calls cmd.NewMapCmd` in this repository, `package` yields 12 edges, `module` 329, and `all` 11815.
+For `tom calls cmd.NewMapCmd` in this repository, `package` yields 12 edges, `module` 329, `stdlib` 415, and `all` 11815.
+The `stdlib` boundary maps the module and its dependencies while keeping the standard library as leaves, which tells local code from dependency internals from runtime support.
+
+## Web
+
+`tom web` serves a call graph browser UI (default `:8080`).
+Enter an entry point and pick a boundary to browse its facts and a layered SVG graph: the entry is blue, conditional nodes are yellow, and every label carries its full name as a tooltip.
+The SVG draws the first 300 nodes; facts always list the full graph.
+
+The UI follows the ni stack: server-rendered pages with Pico CSS and
+Datastar for reactivity and fragment patching, both vendored locally under `internal/web/assets` so pages work without CDN access.
