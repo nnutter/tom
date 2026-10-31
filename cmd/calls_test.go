@@ -28,3 +28,31 @@ func TestCallsCmdRejectsUnknownEntry(t *testing.T) {
 	c.SetArgs([]string{"calls", "example.com/nosuchpkg.Func"})
 	assert.Error(t, c.Execute())
 }
+
+func TestCallsCmdCompactsByDefault(t *testing.T) {
+	var out bytes.Buffer
+	c := NewRootCmd("dev")
+	c.SetOut(&out)
+	c.SetArgs([]string{"calls", "internal/callgraph/testdata.Sorted"})
+	require.NoError(t, c.Execute())
+	assert.Contains(t, out.String(), `through("github.com/nnutter/tom/internal/callgraph/testdata.Sorted", "sort.Slice",`)
+}
+
+func TestCallsCmdNoCompact(t *testing.T) {
+	var out bytes.Buffer
+	c := NewRootCmd("dev")
+	c.SetOut(&out)
+	c.SetArgs([]string{"calls", "--no-compact", "internal/callgraph/testdata.Sorted"})
+	require.NoError(t, c.Execute())
+	assert.NotContains(t, out.String(), "through(")
+	assert.Contains(t, out.String(), "Sorted$1")
+}
+
+func TestCallsCmdNoDeep(t *testing.T) {
+	var out bytes.Buffer
+	c := NewRootCmd("dev")
+	c.SetOut(&out)
+	c.SetArgs([]string{"calls", "--no-deep", "internal/callgraph/testdata.Sorted"})
+	require.NoError(t, c.Execute())
+	assert.NotContains(t, out.String(), "Sorted$1", "shallow stops at the boundary")
+}
