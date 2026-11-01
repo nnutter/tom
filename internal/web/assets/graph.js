@@ -13,7 +13,7 @@ const gapX = 10;
 const rowGap = 60;
 const pad = 16;
 const charW = 7.1;
-const labelMax = 40;
+const labelMax = 34;
 const minimapH = 150;
 
 // state is the current graph and the path from the entry to the node
@@ -29,13 +29,16 @@ let minimap = null;
 // redraw does not restart navigation.
 let mounted = "";
 
-// shortName keeps both ends of a long name so packages and functions
-// stay recognizable.
+// shortName drops package paths to their last element, so a chip reads
+// "mapgen.Generate" instead of "github.com/nnutter/tom/internal/mapgen.Generate".
+// The full name stays in the tooltip and in the facts, where uniqueness
+// matters. A name that is still long keeps both ends.
 function shortName(name) {
-  if (name.length <= labelMax) {
-    return name;
+  const local = name.replace(/(?:[A-Za-z0-9_.\-~]+\/)+([A-Za-z0-9_.\-~]+)(?=\.)/g, "$1");
+  if (local.length <= labelMax) {
+    return local;
   }
-  return name.slice(0, 17) + "…" + name.slice(-17);
+  return local.slice(0, 15) + "…" + local.slice(-15);
 }
 
 // nodeWidth estimates the chip width from the shortened label.

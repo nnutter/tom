@@ -120,7 +120,8 @@ The view shows three rows: the current node's parents, the current node among it
 Click a node to move there; leaves are not clickable.
 Arrow keys move between siblings (left and right) and generations (up and down).
 A minimap shows the whole graph with the current node highlighted.
-Chips stay near-white so the names read clearly; the current node carries a blue outline and conditional nodes a faint amber tint.
+Chips show the short package name, such as `mapgen.Generate`, and the tooltip carries the full import path.
+They stay near-white so the names read clearly; the current node carries a blue outline and conditional nodes a faint amber tint.
 The graph is sent once and every move redraws locally, so navigation stays fast for large graphs.
 
 The UI follows the ni stack: server-rendered pages with Pico CSS and
