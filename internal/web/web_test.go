@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,6 +65,8 @@ func TestGraphRendersFactsAndSVG(t *testing.T) {
 	assert.Contains(t, body, "if@calltest.go", "facts list the conditional node")
 	assert.Contains(t, body, "data-graph", "the graph is sent for client navigation")
 	assert.Contains(t, body, "data-navigator")
+	assert.Contains(t, body, "data-code", "the pseudo-code view has its own pane")
+	assert.Contains(t, body, `data-view="code"`, "the code view is a tab")
 	assert.Contains(t, body, "<pre>")
 }
 
@@ -129,4 +133,51 @@ func TestGraphNoDeepToggle(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Result().StatusCode)
 	body := w.Body.String()
 	assert.NotContains(t, body, "Sorted$1", "shallow stops at the boundary")
+}
+
+func TestGraphPayloadCarriesSourceLayout(t *testing.T) {
+	// The code view rebuilds the file layout, so every node needs the file
+	// it is defined in and every fact the line of its call site.
+	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Root"}`, "http://example.com", "example.com")
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+	body := w.Body.String()
+	const marker = "<pre data-graph hidden>"
+	start := strings.Index(body, marker)
+	require.GreaterOrEqual(t, start, 0)
+	start += len(marker)
+	end := strings.Index(body[start:], "</pre>")
+	require.Positive(t, end)
+	raw := html.UnescapeString(body[start : start+end])
+
+	var payload struct {
+		Nodes []struct {
+			Name string `json:"name"`
+			File string `json:"file"`
+			Line int    `json:"line"`
+		} `json:"nodes"`
+		Edges []struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+			Line int    `json:"line"`
+		} `json:"edges"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &payload))
+	require.NotEmpty(t, payload.Nodes)
+	require.NotEmpty(t, payload.Edges)
+
+	for _, n := range payload.Nodes {
+		if strings.Contains(n.Name, "@") {
+			assert.Equal(t, "calltest.go", n.File, "%s should name its file", n.Name)
+			assert.Positive(t, n.Line, "%s should name its line", n.Name)
+			continue
+		}
+		assert.NotEmpty(t, n.File, "%s should name its file", n.Name)
+		assert.Positive(t, n.Line, "%s should name its line", n.Name)
+		if strings.Contains(n.Name, "callgraph/testdata") {
+			assert.Equal(t, "calltest.go", n.File, "%s should name its file", n.Name)
+		}
+	}
+	for _, e := range payload.Edges {
+		assert.Positive(t, e.Line, "call site %s -> %s needs a line", e.From, e.To)
+	}
 }

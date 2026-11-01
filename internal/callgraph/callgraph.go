@@ -35,6 +35,24 @@ type Edge struct {
 	Caller string
 	Callee string
 	Via    string
+	// Line is the call site line in the caller's file, or zero.
+	Line int
+}
+
+// Node describes one vertex for display: where it is defined, so a view can
+// rebuild the source layout.
+type Node struct {
+	Name      string
+	Pkg       string
+	File      string
+	Line      int
+	Synthetic bool
+}
+
+// Result is the analyzed graph: its facts and the nodes they mention.
+type Result struct {
+	Edges []Edge
+	Nodes []Node
 }
 
 // Options controls what Roots includes in the graph.
@@ -118,6 +136,16 @@ func (b Boundary) withDefault() Boundary {
 // Roots returns the deduped, sorted call edges reachable from opts.Entry
 // within opts.Boundary.
 func Roots(ctx context.Context, opts Options) ([]Edge, error) {
+	result, err := Analyze(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return result.Edges, nil
+}
+
+// Analyze returns the graph reachable from opts.Entry: its facts and the
+// nodes they mention, including where each node is defined.
+func Analyze(ctx context.Context, opts Options) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -427,12 +455,6 @@ func (s scope) aboveStdlib(importPath string) bool {
 	return !isStdlibPath(importPath)
 }
 
-// isStdlibPath reports whether importPath belongs to the standard library,
-// using the go command's rule: the first path element has no dot.
-func isStdlibPath(importPath string) bool {
-	return !isImportPath(importPath)
-}
-
 // contains reports whether fn is inside the boundary.
 func (s scope) contains(fn *ssa.Function) bool {
 	if s.boundary == BoundaryAll {
@@ -479,6 +501,12 @@ func (s scope) inModule(importPath string) bool {
 	return strings.HasPrefix(importPath, s.modPath+"/")
 }
 
+// isStdlibPath reports whether importPath belongs to the standard library,
+// using the go command's rule: the first path element has no dot.
+func isStdlibPath(importPath string) bool {
+	return !isImportPath(importPath)
+}
+
 // packagePath returns the import path of fn's package, or the empty string
 // for functions outside any package.
 func packagePath(fn *ssa.Function) string {
@@ -494,7 +522,7 @@ func packagePath(fn *ssa.Function) string {
 // reachable walks the static call graph from the entry point and returns
 // every edge inside the scope, routing calls inside conditional bodies
 // through synthetic nodes.
-func reachable(l *loaded, within scope, opts Options) ([]Edge, error) {
+func reachable(l *loaded, within scope, opts Options) (*Result, error) {
 	// Rapid type analysis starts from the entry point, so it covers only
 	// what that entry can reach, and it follows dynamic calls through
 	// function values and interfaces. A static graph cannot see a
@@ -534,14 +562,22 @@ func reachable(l *loaded, within scope, opts Options) ([]Edge, error) {
 		}
 	}
 	visit(root)
+	if !opts.NoDeep {
+		b.trim(within.containsPath)
+	}
+	edges := b.pairs()
+	if compacts(opts) {
+		edges = b.compact(within.containsPath)
+	}
+	return &Result{Edges: withoutLeaves(edges, opts.Leaves), Nodes: b.nodeList()}, nil
+}
+
+// compacts reports whether outside paths collapse into through facts.
+func compacts(opts Options) bool {
 	if opts.NoDeep {
-		return withoutLeaves(b.pairs(), opts.Leaves), nil
+		return false
 	}
-	b.trim(within.containsPath)
-	if opts.NoCompact {
-		return withoutLeaves(b.pairs(), opts.Leaves), nil
-	}
-	return withoutLeaves(b.compact(within.containsPath), opts.Leaves), nil
+	return !opts.NoCompact
 }
 
 // isShallowOutside reports whether the walk stops at fn: shallow mode stops
@@ -587,13 +623,26 @@ func isSyntheticCallee(callee *ssa.Function) bool {
 func addEdge(prog *ssa.Program, files map[string]*ast.File, b *builder, e *callgraph.Edge) {
 	callerFn := e.Caller.Func
 	calleeFn := e.Callee.Func
-	prev := b.node(callerFn.RelString(nil), packagePath(callerFn), false)
+	line := siteLine(prog, e)
+	prev := b.function(prog, callerFn)
 	if e.Site != nil {
 		if pos := e.Site.Pos(); pos.IsValid() {
 			prev = b.conditional(prog, files, pos, packagePath(callerFn), prev)
 		}
 	}
-	b.link(prev, b.node(calleeFn.RelString(nil), packagePath(calleeFn), false))
+	b.link(prev, b.function(prog, calleeFn), line)
+}
+
+// siteLine returns the line of the call site, or zero when unknown.
+func siteLine(prog *ssa.Program, e *callgraph.Edge) int {
+	if e.Site == nil {
+		return 0
+	}
+	pos := e.Site.Pos()
+	if !pos.IsValid() {
+		return 0
+	}
+	return prog.Fset.Position(pos).Line
 }
 
 // condChain returns the synthetic conditional nodes enclosing the call at

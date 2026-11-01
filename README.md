@@ -115,6 +115,9 @@ The graph follows dynamic dispatch, so interface calls and function values are i
 ## Web
 
 `tom web` serves a call graph browser UI (default `:8080`).
+It opens in the code view: the file layout of the analyzed code, one block per function, and inside a block only the call points, nested under the conditional bodies that hold them.
+Each call links to the block that defines its callee, so moving through the graph feels like moving through Go with everything else stripped out.
+Calls whose callee is not part of the graph are plain text.
 Enter an entry point, pick a boundary, and choose deep and compact.
 The view shows three rows: the current node's parents, the current node among its siblings, and the current node's children.
 Click a node to move there; leaves are not clickable.

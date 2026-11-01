@@ -68,7 +68,7 @@ function buildModel(raw) {
     }
     ensure(edge.from);
     ensure(edge.to);
-    children.get(edge.from).push({ name: edge.to, via: edge.via || "" });
+    children.get(edge.from).push({ name: edge.to, via: edge.via || "", line: edge.line || 0 });
     parents.get(edge.to).push(edge.from);
   }
   for (const [name, list] of children) {
@@ -76,8 +76,11 @@ function buildModel(raw) {
     for (const child of list) {
       const prev = byName.get(child.name);
       if (!prev) {
-        byName.set(child.name, { name: child.name, vias: child.via ? [child.via] : [] });
+        byName.set(child.name, { name: child.name, vias: child.via ? [child.via] : [], line: child.line });
         continue;
+      }
+      if (!prev.line && child.line) {
+        prev.line = child.line;
       }
       if (child.via && !prev.vias.includes(child.via)) {
         prev.vias.push(child.via);
@@ -89,7 +92,12 @@ function buildModel(raw) {
     parents.set(name, [...new Set(list)].sort());
   }
   const leaf = new Set([...nodes].filter((name) => children.get(name).length === 0));
-  return { entry: raw.entry, children, parents, leaf, nodes };
+  const meta = new Map();
+  for (const node of raw.nodes || []) {
+    meta.set(node.name, node);
+    ensure(node.name);
+  }
+  return { entry: raw.entry, children, parents, leaf, nodes, meta, showLeaves: !!raw.leaves };
 }
 
 // bfsPath returns the shortest path from the entry to target, which
@@ -134,13 +142,23 @@ function activeParent() {
   return state.path[state.path.length - 2];
 }
 
+// visibleChildren are the children the graph view draws. Leaves are hidden
+// unless the payload keeps them, while the code view always shows every call.
+function visibleChildren(name) {
+  const kids = state.model.children.get(name);
+  if (state.model.showLeaves) {
+    return kids;
+  }
+  return kids.filter((child) => !state.model.leaf.has(child.name));
+}
+
 // siblings are the children of the active parent, in display order.
 function siblings() {
   const parent = activeParent();
   if (!parent) {
     return [current()];
   }
-  return state.model.children.get(parent).map((child) => child.name);
+  return visibleChildren(parent).map((child) => child.name);
 }
 
 // moveSibling moves to the previous or next sibling, wrapping around.
@@ -166,7 +184,7 @@ function moveUp() {
 
 // moveDown moves to the current node's first child.
 function moveDown() {
-  const kids = state.model.children.get(current());
+  const kids = visibleChildren(current());
   if (!kids.length) {
     return;
   }
@@ -188,7 +206,7 @@ function jumpTo(name) {
 // onKey handles arrow navigation while the graph is shown, leaving text
 // entry alone.
 function onKey(ev) {
-  if (!state) {
+  if (!state || state.view !== "graph") {
     return;
   }
   const tag = ev.target.tagName;
@@ -287,7 +305,7 @@ function renderSVG() {
   const parent = activeParent();
   const parents = model.parents.get(cur);
   const sibs = siblings();
-  const kids = model.children.get(cur);
+  const kids = visibleChildren(cur);
   const rows = [parents, sibs, kids.map((child) => child.name)];
   const rowWidths = rows.map((names) => {
     if (!names.length) {
@@ -347,19 +365,159 @@ function connector(x1, y1, x2, y2, busY, vias, showLabel) {
   return out;
 }
 
+
+// --- pseudo-Go view -------------------------------------------------------
+//
+// The view keeps the file layout of the code: one section per file, one
+// block per function in source order, and inside a block only the call
+// points, nested under the conditional bodies that hold them. Each call is a
+// link to the block that defines the callee.
+
+// anchor is the element id for a node. The browser percent-decodes a
+// fragment before matching ids, so the raw name must be the id; an encoded
+// one never matches.
+function anchor(name) {
+  return "n-" + name;
+}
+
+// rendered are the nodes that get a block, so a call to anything else is
+// drawn as plain text rather than a dead link.
+let rendered = new Set();
+
+// condKind reads the construct name out of a synthetic node such as
+// "if@main.go:12".
+function condKind(name) {
+  const at = name.indexOf("@");
+  return at < 0 ? name : name.slice(0, at);
+}
+
+// nodeLine returns the source line of a child: the conditional's own line,
+// or the line of the call site that produced the fact.
+function nodeLine(name, edgeLine) {
+  const meta = state.model.meta.get(name);
+  if (meta && meta.synthetic) {
+    return meta.line || 0;
+  }
+  return edgeLine || (meta && meta.line) || 0;
+}
+
+// orderedChildren returns the children of name sorted by source line, then
+// name, which is the order they appear in the file.
+function orderedChildren(name) {
+  const kids = state.model.children.get(name) || [];
+  return [...kids].sort((a, b) => {
+    const la = nodeLine(a.name, a.line);
+    const lb = nodeLine(b.name, b.line);
+    if (la !== lb) {
+      return la - lb;
+    }
+    return a.name < b.name ? -1 : 1;
+  });
+}
+
+// callLine renders one call point, linked when the callee has a block.
+function callLine(child) {
+  const target = rendered.has(child.name) ? `<a href="#${anchor(child.name)}">${escapeText(shortName(child.name))}</a>` : `<span class="dead">${escapeText(shortName(child.name))}</span>`;
+  const via = child.vias && child.vias.length ? ` <span class="via">through ${escapeText(shortName(child.vias[0]))}</span>` : "";
+  return `<div class="code-call">→ ${target}${via}</div>`;
+}
+
+// blockLines renders the children of name, nesting conditional bodies.
+function blockLines(name) {
+  const parts = [];
+  for (const child of orderedChildren(name)) {
+    const meta = state.model.meta.get(child.name);
+    if (meta && meta.synthetic) {
+      const line = meta.line ? `:${meta.line}` : "";
+      parts.push(`<div class="code-cond">${escapeText(condKind(child.name))} <span class="code-where">${escapeText(line)}</span></div>`);
+      parts.push(`<div class="code-body">${blockLines(child.name)}</div>`);
+      continue;
+    }
+    parts.push(callLine(child));
+  }
+  return parts.join("");
+}
+
+// renderCode renders every file that holds a function with calls.
+function renderCode() {
+  const model = state.model;
+  const files = new Map();
+  rendered = new Set();
+  for (const [name, meta] of model.meta) {
+    if (meta.synthetic) {
+      continue;
+    }
+    if (!meta.file) {
+      continue;
+    }
+    if (!(model.children.get(name) || []).length) {
+      continue;
+    }
+    rendered.add(name);
+    if (!files.has(meta.file)) {
+      files.set(meta.file, []);
+    }
+    files.get(meta.file).push({ name, line: meta.line || 0 });
+  }
+  const entryFile = (model.meta.get(model.entry) || {}).file || "";
+  const ordered = [...files.entries()].sort((a, b) => {
+    if (a[0] === entryFile || b[0] === entryFile) {
+      return a[0] === entryFile ? -1 : 1;
+    }
+    return a[0] < b[0] ? -1 : 1;
+  });
+  const out = [];
+  for (const [file, functions] of ordered) {
+    functions.sort((a, b) => a.line - b.line || (a.name < b.name ? -1 : 1));
+    out.push(`<div class="code-file"><h4>${escapeText(file)}</h4>`);
+    for (const fn of functions) {
+      out.push(`<div class="code-func" id="${anchor(fn.name)}">`);
+      out.push(`<div class="code-def">func ${escapeText(shortName(fn.name))}<span class="code-where">:${fn.line}</span></div>`);
+      out.push(`<div class="code-body">${blockLines(fn.name)}</div>`);
+      out.push("</div>");
+    }
+    out.push("</div>");
+  }
+  return out.join("") || `<p class="meta">Nothing to show.</p>`;
+}
+
 // draw rebuilds the rows and repaints the minimap highlight.
 function draw() {
-  const nav = document.querySelector("[data-navigator]");
-  const canvas = document.querySelector("[data-minimap]");
-  if (!nav || !canvas || !state) {
+  if (!state) {
     return;
   }
+  const codePane = document.querySelector('[data-pane="code"]');
+  const graphPane = document.querySelector('[data-pane="graph"]');
+  if (!codePane || !graphPane) {
+    return;
+  }
+  codePane.hidden = state.view !== "code";
+  graphPane.hidden = state.view !== "graph";
+  for (const tab of document.querySelectorAll("[data-view]")) {
+    tab.setAttribute("aria-selected", tab.dataset.view === state.view ? "true" : "false");
+  }
+  if (state.view === "code") {
+    document.querySelector("[data-code]").innerHTML = renderCode();
+    return;
+  }
+  const nav = document.querySelector("[data-navigator]");
+  const canvas = document.querySelector("[data-minimap]");
   nav.innerHTML = renderSVG();
   const currentChip = nav.querySelector('[data-name="' + CSS.escape(current()) + '"][data-leaf="1"]');
   if (currentChip) {
     currentChip.scrollIntoView({ inline: "center", block: "nearest" });
   }
   paintMinimap(canvas);
+}
+
+// showView switches between the pseudo-code and graph views.
+function showView(view) {
+  if (!state || state.view === view) {
+    return;
+  }
+  state.view = view;
+  minimap = null;
+  draw();
 }
 
 // onClick repositions the view on a clicked node. Leaves carry no click.
@@ -486,7 +644,7 @@ function mount() {
   }
   mounted = data.textContent;
   const raw = JSON.parse(mounted);
-  state = { model: buildModel(raw), path: [raw.entry] };
+  state = { model: buildModel(raw), path: [raw.entry], view: state ? state.view : "code" };
   minimap = null;
   const nav = document.querySelector("[data-navigator]");
   const canvas = document.querySelector("[data-minimap]");
@@ -495,6 +653,9 @@ function mount() {
   }
   if (canvas) {
     canvas.onclick = onMinimapClick;
+  }
+  for (const tab of document.querySelectorAll("[data-view]")) {
+    tab.onclick = () => showView(tab.dataset.view);
   }
   draw();
 }

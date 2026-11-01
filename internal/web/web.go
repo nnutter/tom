@@ -85,23 +85,26 @@ func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
 		patchError(w, r, err.Error())
 		return
 	}
-	edges, err := callgraph.Roots(r.Context(), callgraph.Options{
+	result, err := callgraph.Analyze(r.Context(), callgraph.Options{
 		Entry:     entry,
 		Boundary:  boundary,
 		NoDeep:    !boolOr(signals.Deep, true),
 		NoCompact: !boolOr(signals.Compact, true),
-		Leaves:    boolOr(signals.Leaves, false),
+		// The code view needs every call point, including calls that lead
+		// nowhere, so the graph view hides leaves itself when asked to.
+		Leaves: true,
 	})
 	if err != nil {
 		patchError(w, r, err.Error())
 		return
 	}
+	edges := result.Edges
 	var facts strings.Builder
 	if err := callgraph.FormatEdges(&facts, edges); err != nil {
 		patchError(w, r, err.Error())
 		return
 	}
-	graph, err := graphData(canonical, edges)
+	graph, err := graphData(canonical, result, boolOr(signals.Leaves, false))
 	if err != nil {
 		patchError(w, r, err.Error())
 		return
@@ -172,11 +175,22 @@ type resultData struct {
 	Facts    string
 }
 
-// graphPayload is the graph the browser navigates. The server sends it
-// once; every move redraws locally.
+// graphPayload is the graph the browser renders. The server sends it once;
+// every move and every view redraws locally.
 type graphPayload struct {
-	Entry string      `json:"entry"`
-	Edges []graphEdge `json:"edges"`
+	Entry  string      `json:"entry"`
+	Nodes  []graphNode `json:"nodes"`
+	Edges  []graphEdge `json:"edges"`
+	Leaves bool        `json:"leaves"`
+}
+
+// graphNode is where a node is defined, so the code view can rebuild the
+// source layout.
+type graphNode struct {
+	Name      string `json:"name"`
+	File      string `json:"file,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Synthetic bool   `json:"synthetic,omitempty"`
 }
 
 // graphEdge is one fact: a direct call leaves Via empty, a compacted path
@@ -185,14 +199,23 @@ type graphEdge struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 	Via  string `json:"via,omitempty"`
+	Line int    `json:"line,omitempty"`
 }
 
 // graphData returns the graph as JSON. The template renders it as text
 // content, so the browser hands the client the unescaped JSON.
-func graphData(entry string, edges []callgraph.Edge) (string, error) {
-	payload := graphPayload{Entry: entry, Edges: make([]graphEdge, len(edges))}
-	for i, e := range edges {
-		payload.Edges[i] = graphEdge{From: e.Caller, To: e.Callee, Via: e.Via}
+func graphData(entry string, result *callgraph.Result, leaves bool) (string, error) {
+	payload := graphPayload{
+		Entry:  entry,
+		Leaves: leaves,
+		Nodes:  make([]graphNode, len(result.Nodes)),
+		Edges:  make([]graphEdge, len(result.Edges)),
+	}
+	for i, n := range result.Nodes {
+		payload.Nodes[i] = graphNode{Name: n.Name, File: n.File, Line: n.Line, Synthetic: n.Synthetic}
+	}
+	for i, e := range result.Edges {
+		payload.Edges[i] = graphEdge{From: e.Caller, To: e.Callee, Via: e.Via, Line: e.Line}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

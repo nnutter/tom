@@ -58,6 +58,11 @@ func (d depthValue) String() string {
 	return strconv.Itoa(int(d))
 }
 
+// Type reports the accepted depth flag values for usage text.
+func (d depthValue) Type() string {
+	return "0-3|package|file|function|sub-function"
+}
+
 // depthChoices summarizes the accepted depth flag values.
 func depthChoices() string {
 	names := make([]string, 0, len(depthAliases))
@@ -65,11 +70,6 @@ func depthChoices() string {
 		names = append(names, a.name)
 	}
 	return fmt.Sprintf("0-%d or %s", mapgen.MaxDepth, strings.Join(names, ", "))
-}
-
-// Type reports the accepted depth flag values for usage text.
-func (d depthValue) Type() string {
-	return "0-3|package|file|function|sub-function"
 }
 
 // depthCompletions lists depth flag choices for shell completion,
