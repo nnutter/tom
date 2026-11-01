@@ -10,7 +10,7 @@ import (
 // reachable from an entry point as calls facts.
 func NewCallsCmd() *cobra.Command {
 	boundary := newBoundaryValue()
-	var noDeep, noCompact bool
+	var noDeep, noCompact, leaves bool
 	cmd := &cobra.Command{
 		Use:   "calls <entry>",
 		Short: "Generate a call graph from an entry point",
@@ -41,7 +41,10 @@ that do return are compacted into a single through fact:
   through("example.com/mod/pkg.A", "sort.Slice", "example.com/mod/pkg.less").
 
 --no-deep stops at the boundary instead, and --no-compact keeps the
-outside paths as ordinary calls facts.`,
+outside paths as ordinary calls facts.
+
+Calls that lead nowhere are dropped by default, so the graph shows the
+structure that goes somewhere. --leaves keeps them.`,
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -50,6 +53,7 @@ outside paths as ordinary calls facts.`,
 				Boundary:  boundary.boundary,
 				NoDeep:    noDeep,
 				NoCompact: noCompact,
+				Leaves:    leaves,
 			})
 			if err != nil {
 				return err
@@ -60,6 +64,7 @@ outside paths as ordinary calls facts.`,
 	cmd.Flags().Var(boundary, "boundary", "stop descent at "+boundary.Type())
 	cmd.Flags().BoolVar(&noDeep, "no-deep", false, "stop at the boundary instead of following callbacks behind frameworks")
 	cmd.Flags().BoolVar(&noCompact, "no-compact", false, "keep outside paths as calls instead of through facts")
+	cmd.Flags().BoolVar(&leaves, "leaves", false, "keep calls whose callee calls nothing further")
 	_ = cmd.RegisterFlagCompletionFunc("boundary", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 		return boundaryCompletions(), cobra.ShellCompDirectiveNoFileComp
 	})

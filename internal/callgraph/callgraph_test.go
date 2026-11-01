@@ -41,7 +41,7 @@ func TestIsStdlibPath(t *testing.T) {
 
 func TestCompactCollapsesOutsidePath(t *testing.T) {
 	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Sorted"
-	facts, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule})
+	facts, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, Leaves: true})
 	require.NoError(t, err)
 	require.Len(t, facts, 1)
 	assert.Equal(t, entry, facts[0].Caller)
@@ -51,7 +51,7 @@ func TestCompactCollapsesOutsidePath(t *testing.T) {
 
 func TestNoCompactKeepsThePath(t *testing.T) {
 	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Sorted"
-	facts, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, NoCompact: true})
+	facts, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, NoCompact: true, Leaves: true})
 	require.NoError(t, err)
 	require.Greater(t, len(facts), 1)
 	for _, f := range facts {
@@ -72,9 +72,9 @@ func TestDeepRevealsCallbackBehindFramework(t *testing.T) {
 	// Sorted hands a closure to sort.Slice. A static graph cannot see it;
 	// deep traversal follows the dynamic call and keeps the corridor.
 	entry := "github.com/nnutter/tom/internal/callgraph/testdata.Sorted"
-	deep, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule})
+	deep, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, Leaves: true})
 	require.NoError(t, err)
-	shallow, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, NoDeep: true})
+	shallow, err := Roots(context.Background(), Options{Entry: entry, Boundary: BoundaryModule, NoDeep: true, Leaves: true})
 	require.NoError(t, err)
 
 	callback := entry + "$1"
@@ -136,6 +136,16 @@ func leavePoint(e Edge) string {
 	return e.Caller
 }
 
+// hasCalleePrefix reports whether any edge targets a name with the prefix.
+func hasCalleePrefix(edges []Edge, prefix string) bool {
+	for _, e := range edges {
+		if strings.HasPrefix(e.Callee[:min(len(e.Callee), len(prefix))], prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // hasEdgeInto reports whether any edge in edges targets name.
 func hasEdgeInto(edges []Edge, name string) bool {
 	for _, e := range edges {
@@ -159,7 +169,7 @@ func callees(edges []Edge, caller string) []string {
 }
 
 func TestRootsRoutesConditionalsThroughSyntheticNodes(t *testing.T) {
-	edges, err := Roots(context.Background(), Options{Entry: testEntry})
+	edges, err := Roots(context.Background(), Options{Entry: testEntry, Leaves: true})
 	require.NoError(t, err)
 	require.NotEmpty(t, edges)
 
@@ -360,4 +370,18 @@ func TestCorridorReachesHandlerBehindFramework(t *testing.T) {
 		assert.True(t, reachedFromOutside(facts, want),
 			"the framework must reach the %s handler", want)
 	}
+}
+
+func TestLeavesAreDroppedByDefault(t *testing.T) {
+	// Root's only calls into fmt are leaves: nothing calls on from them.
+	plain, err := Roots(context.Background(), Options{Entry: testEntry})
+	require.NoError(t, err)
+	for _, e := range plain {
+		assert.False(t, strings.HasPrefix(e.Callee, "fmt."),
+			"a leaf call survived: %v", e)
+	}
+	withLeaves, err := Roots(context.Background(), Options{Entry: testEntry, Leaves: true})
+	require.NoError(t, err)
+	assert.True(t, hasCalleePrefix(withLeaves, "fmt."), "--leaves keeps the dead-end calls")
+	assert.Greater(t, len(withLeaves), len(plain))
 }

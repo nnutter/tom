@@ -109,7 +109,7 @@ func TestGraphRejectsForeignOrigin(t *testing.T) {
 }
 
 func TestGraphShowsThroughByDefault(t *testing.T) {
-	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted"}`, "http://example.com", "example.com")
+	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted", "leaves": true}`, "http://example.com", "example.com")
 	require.Equal(t, http.StatusOK, w.Result().StatusCode)
 	body := w.Body.String()
 	assert.Contains(t, body, "through(&#34;", "compacted facts render by default")
@@ -117,7 +117,7 @@ func TestGraphShowsThroughByDefault(t *testing.T) {
 }
 
 func TestGraphNoCompactToggle(t *testing.T) {
-	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted", "compact": false}`, "http://example.com", "example.com")
+	w := postGraph(t, `{"entry": "internal/callgraph/testdata.Sorted", "compact": false, "leaves": true}`, "http://example.com", "example.com")
 	require.Equal(t, http.StatusOK, w.Result().StatusCode)
 	body := w.Body.String()
 	assert.NotContains(t, body, "through(&#34;")

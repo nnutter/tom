@@ -228,26 +228,41 @@ function viasBetween(parent, child) {
 // chip renders one node. Leaves and the current node carry no click.
 function chip(name, x, y, opts) {
   const w = nodeWidth(name);
-  let fill = "#f8fafc";
-  if (name.includes("@")) {
-    fill = "#fef3c7";
-  } else if (name === state.model.entry) {
-    fill = "#dbeafe";
-  }
-  const active = opts.current || opts.activeParent;
-  const stroke = active ? "#2563eb" : "#64748b";
-  const strokeW = active ? 2.5 : 1;
-  const leaf = state.model.leaf.has(name);
-  const clickable = !leaf && !opts.current;
+  const style = chipStyle(name, opts);
+  const clickable = !state.model.leaf.has(name) && !opts.current;
   const title = [name, ...opts.vias.map((via) => "via " + via)].join("\n");
   return (
     `<g data-name="${escapeText(name)}" data-leaf="${clickable ? "0" : "1"}"` +
     ` style="cursor: ${clickable ? "pointer" : "default"}">` +
-    `<rect x="${x}" y="${y}" width="${w}" height="${nodeH}" rx="4" fill="${fill}"` +
-    ` stroke="${stroke}" stroke-width="${strokeW}"/>` +
-    `<text x="${x + 12}" y="${y + 17}">${escapeText(shortName(name))}</text>` +
+    `<rect x="${x}" y="${y}" width="${w}" height="${nodeH}" rx="6" fill="${style.fill}"` +
+    ` stroke="${style.stroke}" stroke-width="${style.width}"/>` +
+    `<text x="${x + 12}" y="${y + 17}" fill="${style.text}" font-weight="500">` +
+    `${escapeText(shortName(name))}</text>` +
     `<title>${escapeText(title)}</title></g>`
   );
+}
+
+// chipStyle keeps every chip on a near-white surface and spends color only
+// on the outline, so the names stay readable and the rows stay calm.
+function chipStyle(name, opts) {
+  const style = { fill: "#ffffff", stroke: "#cbd5e1", width: 1, text: "#0f172a" };
+  if (name.includes("@")) {
+    style.fill = "#fffbeb";
+    style.stroke = "#d97706";
+  }
+  if (name === state.model.entry && !opts.current) {
+    style.stroke = "#94a3b8";
+  }
+  if (opts.activeParent) {
+    style.stroke = "#64748b";
+    style.width = 2;
+  }
+  if (opts.current) {
+    style.fill = "#eff6ff";
+    style.stroke = "#1d4ed8";
+    style.width = 2.5;
+  }
+  return style;
 }
 
 // rowPlaces lays names out centered in a row of the given width.
@@ -268,8 +283,9 @@ function renderSVG() {
   const cur = current();
   const parent = activeParent();
   const parents = model.parents.get(cur);
+  const sibs = siblings();
   const kids = model.children.get(cur);
-  const rows = [parents, [cur], kids.map((child) => child.name)];
+  const rows = [parents, sibs, kids.map((child) => child.name)];
   const rowWidths = rows.map((names) => {
     if (!names.length) {
       return 0;
@@ -280,39 +296,50 @@ function renderSVG() {
   const ys = [pad, pad + nodeH + rowGap, pad + 2 * (nodeH + rowGap)];
   const placed = [
     rowPlaces(parents, svgW),
-    rowPlaces([cur], svgW),
+    rowPlaces(sibs, svgW),
     rowPlaces(kids.map((child) => child.name), svgW),
   ];
   const centerOf = (place) => place.x + place.w / 2;
-  const currentPlace = placed[1][0];
+  const currentPlace = placed[1].find((place) => place.name === cur) || placed[1][0];
   const parts = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${svgW}" height="${ys[2] + nodeH + pad}" font-family="monospace" font-size="12">`,
-    `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#94a3b8"/></marker></defs>`,
+    `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#b6c2d2"/></marker></defs>`,
   ];
   const labelParents = parents.length <= 4;
   const labelChildren = kids.length <= 4;
+  const busUp = ys[0] + nodeH + rowGap / 2;
+  const busDown = ys[1] + nodeH + rowGap / 2;
   for (const place of placed[0]) {
-    parts.push(line(centerOf(place), ys[0] + nodeH, centerOf(currentPlace), ys[1], viasBetween(place.name, cur), labelParents));
+    parts.push(connector(centerOf(place), ys[0] + nodeH, centerOf(currentPlace), ys[1], busUp, viasBetween(place.name, cur), labelParents));
     parts.push(chip(place.name, place.x, ys[0], { activeParent: place.name === parent, vias: viasBetween(place.name, cur) }));
   }
   for (const place of placed[2]) {
     const vias = (kids.find((child) => child.name === place.name) || { vias: [] }).vias;
-    parts.push(line(centerOf(currentPlace), ys[1] + nodeH, centerOf(place), ys[2], vias, labelChildren));
+    parts.push(connector(centerOf(currentPlace), ys[1] + nodeH, centerOf(place), ys[2], busDown, vias, labelChildren));
     parts.push(chip(place.name, place.x, ys[2], { vias }));
+  }
+  for (const place of placed[1]) {
+    if (place.name === cur) {
+      continue;
+    }
+    parts.push(chip(place.name, place.x, ys[1], { vias: [] }));
   }
   parts.push(chip(cur, currentPlace.x, ys[1], { current: true, vias: [] }));
   parts.push("</svg>");
   return parts.join("");
 }
 
-// line draws one connector. Compacted paths are dashed. Via labels are drawn
-// only for sparse rows, because a dense row shares one via and the labels
-// would stack on each other. The chip tooltip always carries the via.
-function line(x1, y1, x2, y2, vias, showLabel) {
+// connector draws one orthogonal link: down to a shared bus, across, then
+// down into the target. Rows stay readable however their chips line up,
+// which a straight diagonal between offset chips does not. Compacted paths
+// are dashed, and a sparse row labels the via; the chip tooltip always has
+// it.
+function connector(x1, y1, x2, y2, busY, vias, showLabel) {
   const dashed = vias.length ? ' stroke-dasharray="4 3"' : "";
-  let out = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#94a3b8" marker-end="url(#arrow)"${dashed}/>`;
+  const d = `M ${x1} ${y1} V ${busY} H ${x2} V ${y2}`;
+  let out = `<path d="${d}" fill="none" stroke="#b6c2d2" marker-end="url(#arrow)"${dashed}/>`;
   if (showLabel && vias.length === 1) {
-    out += `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 4}" text-anchor="middle" font-size="10" fill="#64748b">${escapeText(shortName(vias[0]))}</text>`;
+    out += `<text x="${(x1 + x2) / 2}" y="${busY - 4}" text-anchor="middle" font-size="10" fill="#475569">${escapeText(shortName(vias[0]))}</text>`;
   }
   return out;
 }
@@ -382,14 +409,17 @@ function buildMinimap(model, w, h) {
   off.width = w;
   off.height = h;
   const ctx = off.getContext("2d");
-  ctx.fillStyle = "#e2e8f0";
+  ctx.fillStyle = "#dbe3ee";
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    const cellW = w / row.length;
+    // Narrow cells read as an overview; stretching them to the full width
+    // would paint horizontal bands and hide the graph's shape.
+    const cellW = Math.min(16, w / row.length);
+    const startX = (w - cellW * row.length) / 2;
+    const y = i * rowH;
     for (let j = 0; j < row.length; j++) {
-      const x = j * cellW;
-      const y = i * rowH;
-      ctx.fillRect(x, y, Math.max(1, cellW - 0.5), Math.max(1, rowH - 1));
+      const x = startX + j * cellW;
+      ctx.fillRect(x, y + 0.5, Math.max(1, cellW - 1), Math.max(1, rowH - 1.5));
       rects.set(row[j], { x, y, w: cellW, h: rowH });
     }
   }

@@ -282,6 +282,27 @@ func reachedInside(forward map[*node][]*node, start *node, inside func(string) b
 	return found
 }
 
+// withoutLeaves drops facts whose callee calls nothing further, unless the
+// caller asked to keep them. A leaf is a callee that no fact leaves, so the
+// result keeps only the structure that goes somewhere.
+func withoutLeaves(edges []Edge, keep bool) []Edge {
+	if keep {
+		return edges
+	}
+	calls := make(map[string]bool, len(edges))
+	for _, e := range edges {
+		calls[e.Caller] = true
+	}
+	kept := make([]Edge, 0, len(edges))
+	for _, e := range edges {
+		if !calls[e.Callee] {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
 // sortEdges returns the edges in a stable order: caller, then via, then
 // callee.
 func sortEdges(set map[Edge]bool) []Edge {

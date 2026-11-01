@@ -105,17 +105,22 @@ through("example.com/mod/pkg.A", "sort.Slice", "example.com/mod/pkg.less").
 Direct calls remain `calls` facts, including a crossing call that never returns.
 `--no-compact` keeps the corridors as ordinary `calls` facts.
 
+### Leaves
+
+A call whose callee calls nothing further adds no structure, so those facts are dropped by default.
+`--leaves` keeps them.
+
 The graph follows dynamic dispatch, so interface calls and function values are included.
 
 ## Web
 
 `tom web` serves a call graph browser UI (default `:8080`).
 Enter an entry point, pick a boundary, and choose deep and compact.
-The view shows three rows: the current node's parents, the current node, and its children.
+The view shows three rows: the current node's parents, the current node among its siblings, and the current node's children.
 Click a node to move there; leaves are not clickable.
 Arrow keys move between siblings (left and right) and generations (up and down).
 A minimap shows the whole graph with the current node highlighted.
-The entry is blue and conditional nodes are yellow.
+Chips stay near-white so the names read clearly; the current node carries a blue outline and conditional nodes a faint amber tint.
 The graph is sent once and every move redraws locally, so navigation stays fast for large graphs.
 
 The UI follows the ni stack: server-rendered pages with Pico CSS and

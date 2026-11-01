@@ -60,6 +60,7 @@ type graphSignals struct {
 	Boundary string `json:"boundary"`
 	Deep     *bool  `json:"deep"`
 	Compact  *bool  `json:"compact"`
+	Leaves   *bool  `json:"leaves"`
 }
 
 // graph computes the call graph for the posted entry and patches #result.
@@ -89,6 +90,7 @@ func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
 		Boundary:  boundary,
 		NoDeep:    !boolOr(signals.Deep, true),
 		NoCompact: !boolOr(signals.Compact, true),
+		Leaves:    boolOr(signals.Leaves, false),
 	})
 	if err != nil {
 		patchError(w, r, err.Error())

@@ -58,6 +58,10 @@ type Options struct {
 	// NoCompact keeps every outside path as ordinary calls instead of
 	// collapsing each one to a single through fact.
 	NoCompact bool
+	// Leaves keeps facts whose callee calls nothing further. They are
+	// dropped by default because a call that leads nowhere adds noise
+	// without adding structure.
+	Leaves bool
 }
 
 // Boundary names how far the graph descends from its entry point. Calls
@@ -531,13 +535,13 @@ func reachable(l *loaded, within scope, opts Options) ([]Edge, error) {
 	}
 	visit(root)
 	if opts.NoDeep {
-		return b.pairs(), nil
+		return withoutLeaves(b.pairs(), opts.Leaves), nil
 	}
 	b.trim(within.containsPath)
 	if opts.NoCompact {
-		return b.pairs(), nil
+		return withoutLeaves(b.pairs(), opts.Leaves), nil
 	}
-	return b.compact(within.containsPath), nil
+	return withoutLeaves(b.compact(within.containsPath), opts.Leaves), nil
 }
 
 // isShallowOutside reports whether the walk stops at fn: shallow mode stops
