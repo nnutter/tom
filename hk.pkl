@@ -14,4 +14,4 @@ import
 // run in the order their edits must land, and every step that only reads waits
 // for the last fixer, so the readers run together. `check` sets no order.
 // Include skills validation for the bundled tom skill.
-hooks = Hooks.all(List("go", "toml", "yaml", "agentskills"))
+hooks = Hooks.all(List("go", "toml", "yaml", "agentskills", "shell"))
