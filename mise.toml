@@ -1,6 +1,5 @@
 [tools]
-# hk is the only pinned tool. Its version must equal the version in hk.pkl, in
-# both the hk import and the hk-config import.
+# Match the hk version targeted by the shared hk-config package.
 hk = "2.14.0"
 jactionlint = "latest"
 go = "latest"
@@ -11,7 +10,7 @@ staticcheck = "latest"
 tombi = "latest"
 yamlfmt = "latest"
 "pypi:agentskills-tools" = "latest"
-python = "latest"
+python = "3.14"
 uv = "latest"
 "ubi:noirbizarre/git-tpl" = "latest"
 "packslip:nnutter/constable" = { version = "latest", "minimum_release_age" = "0" }
