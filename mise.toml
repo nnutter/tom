@@ -1,6 +1,6 @@
 [tools]
 # Match the hk version targeted by the shared hk-config package.
-hk = "2.14.0"
+hk = "2.15.0"
 jactionlint = "latest"
 go = "latest"
 betterleaks = "latest"
@@ -14,7 +14,6 @@ yamlfmt = "latest"
 "pypi:agentskills-tools" = "latest"
 python = "3.14"
 uv = "latest"
-"ubi:noirbizarre/git-tpl" = "latest"
 "packslip:nnutter/constable" = { version = "latest", "minimum_release_age" = "0" }
 "packslip:nnutter/mdlint" = { version = "latest", "minimum_release_age" = "0" }
 "packslip:nnutter/timber" = { version = "latest", "minimum_release_age" = "0" }
@@ -22,6 +21,7 @@ uv = "latest"
 "go:github.com/kojah/gohawk" = "latest"
 "go:golang.org/x/tools/cmd/goimports" = "latest"
 "go:golang.org/x/vuln/cmd/govulncheck" = "latest"
+"github:nnutter/fracture" = "latest"
 
 [tasks.upgrade]
 description = "Upgrade and commit mise tools and shared hk config"
