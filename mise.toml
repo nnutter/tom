@@ -14,7 +14,6 @@ yamlfmt = "latest"
 "pypi:agentskills-tools" = "latest"
 python = "3.14"
 uv = "latest"
-"ubi:noirbizarre/git-tpl" = "latest"
 "packslip:nnutter/constable" = { version = "latest", "minimum_release_age" = "0" }
 "packslip:nnutter/mdlint" = { version = "latest", "minimum_release_age" = "0" }
 "packslip:nnutter/timber" = { version = "latest", "minimum_release_age" = "0" }
