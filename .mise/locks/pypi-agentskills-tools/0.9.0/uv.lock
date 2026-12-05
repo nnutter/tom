@@ -3,7 +3,7 @@ revision = 5
 requires-python = ">=3.12, <4.0"
 
 [options]
-exclude-newer = "2026-11-27T02:35:19.81054452Z"
+exclude-newer = "2026-12-04T08:02:03.271568043Z"
 
 [[package]]
 name = "agentskills-adapters"
