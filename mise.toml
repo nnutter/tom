@@ -1,7 +1,7 @@
 [tools]
 # Match the hk version targeted by the shared hk-config package.
-hk = "2.16.0"
-jactionlint = "latest"
+hk = "2.18.0"
+arbitre = "latest"
 go = "latest"
 betterleaks = "latest"
 gofumpt = "latest"
